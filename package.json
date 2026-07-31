@@ -1,0 +1,27 @@
+{
+  "name": "personal-travel-concierge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Autonomous travel agent that monitors award availability and proactively surfaces high-value redemptions.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "agent"
+  ],
+  "scripts": {
+    "app:install": "npm --prefix app install",
+    "app:dev": "npm --prefix app run dev",
+    "app:build": "npm --prefix app run build",
+    "agent:dev": "npm --workspace agent run dev",
+    "agent:build": "npm --workspace agent run build",
+    "typecheck": "npm --workspace agent run typecheck",
+    "test": "npm --workspace agent run test",
+    "lint": "npm --workspace agent run lint",
+    "up": "docker compose up -d --build",
+    "down": "docker compose down",
+    "logs": "docker compose logs -f agent"
+  }
+}
