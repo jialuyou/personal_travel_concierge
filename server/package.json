@@ -6,6 +6,9 @@
   "description": "Headless backend platform: core services, public API, and agents.",
   "license": "MIT",
   "main": "dist/main.js",
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24"
+  },
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "build": "tsc -p tsconfig.build.json",

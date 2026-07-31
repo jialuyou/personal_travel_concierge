@@ -5,7 +5,7 @@
 FROM node:22-alpine AS builder
 
 WORKDIR /repo
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY server/package.json ./server/
 RUN npm ci
 
@@ -18,7 +18,7 @@ FROM node:22-alpine AS runner
 RUN addgroup -g 1001 -S ptc && adduser -S ptc -u 1001 -G ptc
 WORKDIR /repo
 
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY server/package.json ./server/
 RUN npm ci --omit=dev
 

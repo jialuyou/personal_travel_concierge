@@ -6,7 +6,7 @@
   "description": "Autonomous travel agent that monitors award availability and proactively surfaces high-value redemptions.",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": "^20.19.0 || ^22.13.0 || >=24"
   },
   "workspaces": [
     "server"
