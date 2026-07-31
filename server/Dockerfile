@@ -1,4 +1,4 @@
-# Build context is the repository root, since the agent is an npm workspace and
+# Build context is the repository root, since the server is an npm workspace and
 # needs the root package.json and lockfile to install reproducibly.
 
 # ── Build stage ───────────────────────────────────────────────────────────────
@@ -10,7 +10,7 @@ COPY server/package.json ./server/
 RUN npm ci
 
 COPY server/ ./server/
-RUN npm --workspace agent run build
+RUN npm --workspace server run build
 
 # ── Production stage ──────────────────────────────────────────────────────────
 FROM node:22-alpine AS runner

@@ -32,14 +32,17 @@ services:
       context: .
       dockerfile: server/Dockerfile
     restart: unless-stopped
-    # Bound to loopback: the dashboard reaches the agent over the compose
+    # Bound to loopback: the dashboard reaches the server over the compose
     # network, so this port is only published to make debugging convenient.
     ports:
       - '127.0.0.1:${SERVER_PORT:-3002}:3002'
     env_file: .env
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://${POSTGRES_USER:-ptc}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ptc}
+      # Guarded here as well as on db, so the requirement lives where the value
+      # is used rather than depending on another service's declaration. The
+      # password must be URL-safe; see the note in .env.example.
+      DATABASE_URL: postgres://${POSTGRES_USER:-ptc}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ptc}
       APP_BASE_URL: http://app:3001
     depends_on:
       db:

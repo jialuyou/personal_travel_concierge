@@ -32,10 +32,10 @@ upstream    https://github.com/jcdentonintheflesh/sarif.git
 
 ## Layout
 
-| Path    | What it is                                                        |
-| ------- | ----------------------------------------------------------------- |
-| `app/`  | Sarif — React dashboard and Express API. Kept close to upstream.   |
-| `agent/`| The agent layer — TypeScript. Scheduler, ranking, notification.    |
+| Path      | What it is                                                            |
+| --------- | --------------------------------------------------------------------- |
+| `app/`    | Sarif — React dashboard and Express API. Kept close to upstream.       |
+| `server/` | The headless platform — TypeScript. Core services, public API, agents. |
 
 ## Roadmap
 
