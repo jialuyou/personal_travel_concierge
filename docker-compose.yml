@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ptc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-ptc}
+    volumes:
+      - ptc_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-ptc} -d ${POSTGRES_DB:-ptc}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Sarif, unchanged from upstream. Builds from its own Dockerfile and lockfile.
+  app:
+    build: ./app
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${APP_PORT:-3847}:3001'
+    volumes:
+      - sarif_data:/app/data
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      SERVER_BASE_URL: http://server:3002
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    # Bound to loopback: the dashboard reaches the agent over the compose
+    # network, so this port is only published to make debugging convenient.
+    ports:
+      - '127.0.0.1:${SERVER_PORT:-3002}:3002'
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-ptc}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ptc}
+      APP_BASE_URL: http://app:3001
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  ptc_db:
+  sarif_data:

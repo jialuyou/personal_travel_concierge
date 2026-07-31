@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 /**
- * Seats.aero Pro API allows 1000 calls per UTC day. The agent deliberately
- * spends less than that so interactive searches from the dashboard, which hit
+ * Seats.aero Pro API allows 1000 calls per UTC day. Scheduled runs deliberately
+ * spend less than that so interactive searches from the dashboard, which hit
  * the same quota, always have headroom.
  */
 const SEATS_DAILY_LIMIT = 1000;
@@ -10,7 +10,7 @@ const SEATS_DAILY_LIMIT = 1000;
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error']).default('info'),
-  AGENT_PORT: z.coerce.number().int().positive().default(3002),
+  SERVER_PORT: z.coerce.number().int().positive().default(3002),
 
   DATABASE_URL: z.string().min(1),
 

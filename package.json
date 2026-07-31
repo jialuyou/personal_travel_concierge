@@ -9,19 +9,19 @@
     "node": ">=20"
   },
   "workspaces": [
-    "agent"
+    "server"
   ],
   "scripts": {
     "app:install": "npm --prefix app install",
     "app:dev": "npm --prefix app run dev",
     "app:build": "npm --prefix app run build",
-    "agent:dev": "npm --workspace agent run dev",
-    "agent:build": "npm --workspace agent run build",
-    "typecheck": "npm --workspace agent run typecheck",
-    "test": "npm --workspace agent run test",
-    "lint": "npm --workspace agent run lint",
+    "server:dev": "npm --workspace server run dev",
+    "server:build": "npm --workspace server run build",
+    "typecheck": "npm --workspace server run typecheck",
+    "test": "npm --workspace server run test",
+    "lint": "npm --workspace server run lint",
     "up": "docker compose up -d --build",
     "down": "docker compose down",
-    "logs": "docker compose logs -f agent"
+    "logs": "docker compose logs -f server"
   }
 }

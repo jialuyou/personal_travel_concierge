@@ -14,7 +14,7 @@ const valid = {
 describe('loadConfig', () => {
   it('applies defaults for optional settings', () => {
     const config = loadConfig(valid);
-    expect(config.AGENT_PORT).toBe(3002);
+    expect(config.SERVER_PORT).toBe(3002);
     expect(config.SEATS_DAILY_BUDGET).toBe(700);
     expect(config.NODE_ENV).toBe('development');
   });
@@ -24,8 +24,8 @@ describe('loadConfig', () => {
   });
 
   it('coerces numeric settings from strings', () => {
-    const config = loadConfig({ ...valid, AGENT_PORT: '4000', SMTP_PORT: '465' });
-    expect(config.AGENT_PORT).toBe(4000);
+    const config = loadConfig({ ...valid, SERVER_PORT: '4000', SMTP_PORT: '465' });
+    expect(config.SERVER_PORT).toBe(4000);
     expect(config.SMTP_PORT).toBe(465);
   });
 

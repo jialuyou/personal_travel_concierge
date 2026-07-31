@@ -1,9 +1,9 @@
 {
-  "name": "@ptc/agent",
+  "name": "@ptc/server",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Agent layer: continuous award monitoring, change detection, ranking, and notification.",
+  "description": "Headless backend platform: core services, public API, and agents.",
   "license": "MIT",
   "main": "dist/main.js",
   "scripts": {
