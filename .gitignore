@@ -7,8 +7,9 @@ node_modules/
 # Personal files — never commit
 /*.md
 !README.md
-# Handoff notes, meant to travel with the repo.
+# Handoff notes and agent instructions, meant to travel with the repo.
 !CONTEXT.md
+!CLAUDE.md
 *.pdf
 /*.png
 /*.jpg
