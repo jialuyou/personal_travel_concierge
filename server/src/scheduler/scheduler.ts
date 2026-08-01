@@ -1,0 +1,153 @@
+/**
+ * Decides *when* things run, and nothing else.
+ *
+ * No search logic, no notification logic, no knowledge of what an award is. It
+ * holds cron expressions and calls an agent, which is what keeps "run this
+ * hourly" from becoming entangled with "here is how to read united.com".
+ *
+ * Two properties matter more than they might seem:
+ *
+ * Runs never overlap. A scrape can outlast its own interval — a bot challenge,
+ * a slow page — and starting a second browser sweep of the same job on top of
+ * the first wastes page loads and makes change detection race itself.
+ *
+ * Runs are jittered. Every job on `0 * * * *` would otherwise hit the airline
+ * at the same instant on the hour, which is both rude and the easiest possible
+ * traffic pattern to fingerprint as automation.
+ */
+
+import cron, { type ScheduledTask } from 'node-cron';
+import type { Logger } from '../logger.js';
+import type { MemoryRepository } from '../core/memory/repository.js';
+
+export interface SchedulerOptions {
+  memory: MemoryRepository;
+  log: Logger;
+  /** Invoked when a job is due. Errors are logged; the schedule survives them. */
+  runJob: (userId: string, searchJobId: string, options: RunHooks) => Promise<unknown>;
+  /** Upper bound on the random delay before a due job starts. */
+  maxJitterMs?: number;
+  /** How often to notice that jobs were added, removed or rescheduled. */
+  reconcileMs?: number;
+}
+
+export interface RunHooks {
+  onRunOpened?: (runId: string) => void;
+}
+
+interface Entry {
+  task: ScheduledTask;
+  schedule: string;
+  userId: string;
+}
+
+const DEFAULT_JITTER_MS = 90_000;
+const DEFAULT_RECONCILE_MS = 60_000;
+
+export class Scheduler {
+  readonly #memory: MemoryRepository;
+  readonly #log: Logger;
+  readonly #runJob: SchedulerOptions['runJob'];
+  readonly #maxJitterMs: number;
+  readonly #reconcileMs: number;
+
+  readonly #entries = new Map<string, Entry>();
+  readonly #inFlight = new Set<string>();
+  #reconciler: NodeJS.Timeout | null = null;
+
+  constructor(options: SchedulerOptions) {
+    this.#memory = options.memory;
+    this.#log = options.log;
+    this.#runJob = options.runJob;
+    this.#maxJitterMs = options.maxJitterMs ?? DEFAULT_JITTER_MS;
+    this.#reconcileMs = options.reconcileMs ?? DEFAULT_RECONCILE_MS;
+  }
+
+  async start(): Promise<void> {
+    await this.reconcile();
+    // Polling rather than an invalidation hook: jobs change rarely, and a
+    // missed hook would silently stop scheduling with nothing to point at.
+    this.#reconciler = setInterval(() => {
+      void this.reconcile().catch((error: unknown) => {
+        this.#log.error({ err: error }, 'schedule reconcile failed');
+      });
+    }, this.#reconcileMs);
+    this.#reconciler.unref();
+  }
+
+  /** Brings the running schedule in line with what the database says. */
+  async reconcile(): Promise<void> {
+    const jobs = await this.#memory.listEnabledResolvedSearchJobs();
+    const wanted = new Map(jobs.map((job) => [job.id, job]));
+
+    for (const [id, entry] of this.#entries) {
+      const job = wanted.get(id);
+      if (job !== undefined && job.schedule === entry.schedule) continue;
+      await entry.task.stop();
+      this.#entries.delete(id);
+    }
+
+    for (const job of jobs) {
+      if (this.#entries.has(job.id)) continue;
+      if (!cron.validate(job.schedule)) {
+        this.#log.warn({ jobId: job.id, schedule: job.schedule }, 'ignoring invalid cron schedule');
+        continue;
+      }
+
+      const task = cron.schedule(job.schedule, () => {
+        void this.#fire(job.userId, job.id);
+      });
+
+      this.#entries.set(job.id, { task, schedule: job.schedule, userId: job.userId });
+      this.#log.info({ jobId: job.id, schedule: job.schedule }, 'job scheduled');
+    }
+  }
+
+  /**
+   * Runs a job now, bypassing the schedule and its jitter but not the overlap
+   * guard: a manual trigger during a scheduled sweep should join the queue, not
+   * start a second browser against the same airline.
+   */
+  async trigger(userId: string, searchJobId: string, hooks: RunHooks = {}): Promise<void> {
+    await this.#fire(userId, searchJobId, hooks, 0);
+  }
+
+  async #fire(
+    userId: string,
+    searchJobId: string,
+    hooks: RunHooks = {},
+    jitterMs?: number,
+  ): Promise<void> {
+    if (this.#inFlight.has(searchJobId)) {
+      this.#log.info({ jobId: searchJobId }, 'previous run still going; skipping this tick');
+      return;
+    }
+
+    this.#inFlight.add(searchJobId);
+    try {
+      const delay = jitterMs ?? Math.floor(Math.random() * this.#maxJitterMs);
+      if (delay > 0) await sleep(delay);
+      await this.#runJob(userId, searchJobId, hooks);
+    } catch (error: unknown) {
+      this.#log.error({ err: error, jobId: searchJobId }, 'scheduled run failed');
+    } finally {
+      this.#inFlight.delete(searchJobId);
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.#reconciler !== null) clearInterval(this.#reconciler);
+    await Promise.allSettled(
+      // node-cron's stop() is typed as possibly synchronous, so each call is
+      // wrapped rather than passed straight to the aggregator.
+      [...this.#entries.values()].map(async (entry) => entry.task.stop()),
+    );
+    this.#entries.clear();
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+}

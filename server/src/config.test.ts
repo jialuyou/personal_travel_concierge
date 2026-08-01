@@ -83,6 +83,18 @@ describe('loadConfig', () => {
     it('treats whitespace as blank', () => {
       expect(loadConfig({ ...valid, ANTHROPIC_API_KEY: '   ' }).ANTHROPIC_API_KEY).toBeUndefined();
     });
+
+    // The exception to the rule above, and the reason it is worth stating: an
+    // empty provider list is how an operator says "launch no browser". Folding
+    // it back to a default would start Chromium on the machine least able to
+    // run it.
+    it('reads an empty browser provider list as none, not as a default', () => {
+      expect(loadConfig({ ...valid, BROWSER_PROVIDERS: '' }).BROWSER_PROVIDERS).toBe('');
+    });
+
+    it('starts no browser when the setting is absent', () => {
+      expect(loadConfig(valid).BROWSER_PROVIDERS).toBe('');
+    });
   });
 
   describe('email settings', () => {

@@ -34,6 +34,14 @@ export const badRequest = (message: string): ApiError =>
   new ApiError(400, 'bad_request', message);
 
 /**
+ * The route exists but this deployment cannot serve it — an API-only instance
+ * asked to start a run, say. Distinct from 404 so a client can tell "you asked
+ * for the wrong thing" from "ask somewhere else".
+ */
+export const unavailable = (message: string): ApiError =>
+  new ApiError(503, 'unavailable', message);
+
+/**
  * Body-parser rejects malformed or oversized payloads before any route runs,
  * with an http-errors style object rather than an ApiError. Those are the
  * client's fault, so they are translated instead of being reported as internal

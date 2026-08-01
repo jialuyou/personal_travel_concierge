@@ -44,7 +44,6 @@ function toPreferences(row: PreferenceRow): Preferences {
     dateWindows: row.dateWindows,
     defaultSchedule: row.defaultSchedule,
     minScore: row.minScore,
-    maxNotificationsPerRun: row.maxNotificationsPerRun,
     cooldownHours: row.cooldownHours,
     updatedAt: row.updatedAt,
   };
@@ -65,7 +64,6 @@ function toSearchJob(row: SearchJobRow): SearchJob {
     dateWindows: row.dateWindows,
     schedule: row.schedule,
     minScore: row.minScore,
-    maxNotificationsPerRun: row.maxNotificationsPerRun,
     cooldownHours: row.cooldownHours,
     lastRunAt: row.lastRunAt,
     createdAt: row.createdAt,
@@ -150,7 +148,6 @@ export class MemoryRepository {
       dateWindows: input.dateWindows,
       defaultSchedule: input.defaultSchedule,
       minScore: input.minScore,
-      maxNotificationsPerRun: input.maxNotificationsPerRun,
       cooldownHours: input.cooldownHours,
     });
 

@@ -9,10 +9,11 @@ import type { Capabilities } from './config.js';
 import type { Database } from './db/client.js';
 import type { Logger } from './logger.js';
 import type { MemoryRepository } from './core/memory/repository.js';
+import type { RunReader } from './core/memory/runs.js';
 import type { ProviderRegistry } from './core/search/registry.js';
 import { attachUser, type UserResolver } from './api/context.js';
 import { errorHandler } from './api/errors.js';
-import { createApiRouter } from './api/router.js';
+import { createApiRouter, type RunTrigger } from './api/router.js';
 
 export interface AppOptions {
   db: Database;
@@ -21,6 +22,9 @@ export interface AppOptions {
   providers: ProviderRegistry;
   resolveUser: UserResolver;
   log: Logger;
+  /** Both absent when serving the API without the agent side of the system. */
+  runs?: RunReader;
+  triggerRun?: RunTrigger;
   /** Injected so date-dependent responses are testable. */
   now?: () => Date;
 }
@@ -32,6 +36,8 @@ export function createApp({
   providers,
   resolveUser,
   log,
+  runs,
+  triggerRun,
   now,
 }: AppOptions): Express {
   const app = express();
@@ -57,7 +63,14 @@ export function createApp({
   app.use(
     '/v1',
     attachUser(resolveUser),
-    createApiRouter({ memory, capabilities, providers, ...(now === undefined ? {} : { now }) }),
+    createApiRouter({
+      memory,
+      capabilities,
+      providers,
+      ...(runs === undefined ? {} : { runs }),
+      ...(triggerRun === undefined ? {} : { triggerRun }),
+      ...(now === undefined ? {} : { now }),
+    }),
   );
 
   app.use((_req, res) => {

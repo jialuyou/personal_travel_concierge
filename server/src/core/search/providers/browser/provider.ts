@@ -1,0 +1,337 @@
+/**
+ * Shared machinery for providers that drive an airline's own website.
+ *
+ * The shape of this class comes from one observation about how airline award
+ * search actually works. A flexible-date view prices a whole month in a single
+ * page load, but tells you only what each date costs. A single date's results
+ * cost another load and add the things that decide whether an award is worth
+ * having: seat counts, operating carrier, whether it is a saver fare, whether
+ * the premium cabin is only half the journey.
+ *
+ * So searching happens in two phases. The calendar sweep is the monitoring
+ * loop and is cheap enough to run hourly. Itinerary fetches are enrichment,
+ * spent only on the handful of dates that look worth acting on. A month-long
+ * job costs one load plus a few, rather than thirty.
+ */
+
+import type { Page } from 'playwright';
+import type { Logger } from '../../../../logger.js';
+import type {
+  AwardCalendarDay,
+  AwardOffer,
+  AwardSearchQuery,
+  AwardSearchResult,
+  Cabin,
+} from '../../model.js';
+import { ProviderUnavailableError, type SearchProvider } from '../../provider.js';
+import { addDays } from '../../dates.js';
+import { captureJson } from './capture.js';
+import type { BrowserSession } from './session.js';
+
+/** A route and a date span an airline can price in one calendar request. */
+export interface RouteWindow {
+  origin: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+}
+
+/** A route and a single date, the unit of an itinerary request. */
+export interface Leg {
+  origin: string;
+  destination: string;
+  date: string;
+}
+
+export interface BrowserProviderOptions {
+  session: BrowserSession;
+  log: Logger;
+  /** Calendar span per request. United accepts 30 via its clm parameter. */
+  calendarSpanDays?: number;
+  /**
+   * How many of the cheapest dates per window get an itinerary fetch. This is
+   * a spending limit, not a filter on what gets reported: every calendar price
+   * is returned either way.
+   */
+  detailDatesPerWindow?: number;
+  /** Ceiling on total page loads per run, across both phases. */
+  maxPageLoadsPerRun?: number;
+  /** Pause between page loads, to stay in the range of ordinary traffic. */
+  delayMs?: number;
+}
+
+/** Splits a query into route-and-month windows, the unit a calendar answers. */
+export function windowsOf(query: AwardSearchQuery, spanDays: number): RouteWindow[] {
+  const windows: RouteWindow[] = [];
+
+  for (const origin of query.origins) {
+    for (const destination of query.destinations) {
+      if (origin === destination) continue;
+      for (let start = query.startDate; start <= query.endDate; start = addDays(start, spanDays)) {
+        const last = addDays(start, spanDays - 1);
+        windows.push({
+          origin,
+          destination,
+          startDate: start,
+          endDate: last > query.endDate ? query.endDate : last,
+        });
+      }
+    }
+  }
+  return windows;
+}
+
+/**
+ * The cheapest dates in a sweep, one list per cabin so a rare first-class
+ * price is never crowded out by cheaper economy dates.
+ */
+export function cheapestDates(days: readonly AwardCalendarDay[], perCabin: number): string[] {
+  const byCabin = new Map<Cabin, AwardCalendarDay[]>();
+  for (const day of days) {
+    const bucket = byCabin.get(day.cabin);
+    if (bucket === undefined) byCabin.set(day.cabin, [day]);
+    else bucket.push(day);
+  }
+
+  const chosen = new Set<string>();
+  for (const bucket of byCabin.values()) {
+    const ranked = [...bucket].sort((a, b) => a.mileageCost - b.mileageCost);
+    for (const day of ranked.slice(0, perCabin)) chosen.add(day.date);
+    // A date the airline itself marks as a low is always worth detailing,
+    // even if other cabins pushed it out of the cheapest slice.
+    for (const day of bucket) if (day.flaggedLowest === true) chosen.add(day.date);
+  }
+  return [...chosen].sort();
+}
+
+/**
+ * Read through a call rather than inline, because a run spends most of its
+ * time awaiting page loads and the flag is expected to change underneath it.
+ * Testing the property directly lets the compiler narrow it once and treat
+ * every later check as dead.
+ */
+const aborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
+
+/**
+ * Playwright errors carry a long multi-line trace of what the browser was
+ * doing. Only the first line names the failure, and that is what belongs in a
+ * run record someone will read.
+ */
+function describe(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return error.message.split('\n')[0]?.trim() ?? error.name;
+}
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+export abstract class BrowserAwardProvider implements SearchProvider {
+  abstract readonly id: string;
+  abstract readonly displayName: string;
+  /** Loyalty program these results are priced in. */
+  protected abstract readonly program: string;
+
+  protected readonly session: BrowserSession;
+  protected readonly log: Logger;
+  readonly #spanDays: number;
+  readonly #detailDates: number;
+  readonly #maxLoads: number;
+  readonly #delayMs: number;
+
+  constructor({
+    session,
+    log,
+    calendarSpanDays = 30,
+    detailDatesPerWindow = 4,
+    maxPageLoadsPerRun = 60,
+    delayMs = 3_000,
+  }: BrowserProviderOptions) {
+    this.session = session;
+    this.log = log;
+    this.#spanDays = calendarSpanDays;
+    this.#detailDates = detailDatesPerWindow;
+    this.#maxLoads = maxPageLoadsPerRun;
+    this.#delayMs = delayMs;
+  }
+
+  /**
+   * Gets the page to the flexible-date award results for a window.
+   *
+   * An action rather than a URL, because the two airlines differ exactly here.
+   * United encodes the whole search in query parameters and can be navigated
+   * to directly. American puts the search behind a server-side session id and
+   * has to be driven through its form. Anything that only returned a string
+   * would fit one and not the other.
+   */
+  protected abstract openCalendar(page: Page, window: RouteWindow): Promise<void>;
+  protected abstract matchesCalendar(url: string): boolean;
+  protected abstract parseCalendar(
+    payload: unknown,
+    window: RouteWindow,
+    cabins: readonly Cabin[],
+  ): AwardCalendarDay[];
+
+  /** Gets the page to the results for one date. */
+  protected abstract openDetail(page: Page, leg: Leg): Promise<void>;
+  protected abstract matchesDetail(url: string): boolean;
+  protected abstract parseDetail(
+    payload: unknown,
+    leg: Leg,
+    cabins: readonly Cabin[],
+  ): AwardOffer[];
+
+  estimateCalls(query: AwardSearchQuery): number {
+    if (!this.#appliesTo(query)) return 0;
+    const windows = windowsOf(query, this.#spanDays).length;
+    return Math.min(windows * (1 + this.#detailDates), this.#maxLoads);
+  }
+
+  /** A program-restricted query that excludes this airline is not our work. */
+  #appliesTo(query: AwardSearchQuery): boolean {
+    return query.programs.length === 0 || query.programs.includes(this.program);
+  }
+
+  async search(query: AwardSearchQuery, signal?: AbortSignal): Promise<AwardSearchResult> {
+    if (!this.#appliesTo(query)) return { offers: [], callsUsed: 0 };
+
+    const windows = windowsOf(query, this.#spanDays);
+    const offers: AwardOffer[] = [];
+    let callsUsed = 0;
+    let consecutiveFailures = 0;
+    // Tracked so that "found nothing" and "could not look" stay distinguishable
+    // at the end. Reporting a blocked scrape as an empty result is how a
+    // monitor goes quiet without anyone noticing.
+    let sweeps = 0;
+    let sweepFailures = 0;
+    let lastFailure: unknown;
+
+    const guard = async (): Promise<void> => {
+      consecutiveFailures += 1;
+      // Isolated flakiness is normal; a run of failures means we are blocked
+      // or the payload has moved, and continuing is just a slow way of
+      // hammering the airline for nothing.
+      if (consecutiveFailures >= 3) {
+        await this.session.recycle();
+        throw new ProviderUnavailableError(
+          this.id,
+          `${consecutiveFailures} consecutive failures; aborting run`,
+        );
+      }
+    };
+
+    for (const window of windows) {
+      if (aborted(signal) || callsUsed >= this.#maxLoads) break;
+
+      let days: AwardCalendarDay[] = [];
+      sweeps += 1;
+      try {
+        if (callsUsed > 0) await sleep(this.#delayMs);
+        days = await this.#sweep(window, query.cabins);
+        consecutiveFailures = 0;
+      } catch (error: unknown) {
+        sweepFailures += 1;
+        lastFailure = error;
+        this.log.warn({ provider: this.id, window, err: error }, 'calendar sweep failed');
+        await guard();
+      } finally {
+        callsUsed += 1;
+      }
+
+      // Reported immediately at calendar fidelity. If every itinerary fetch
+      // below fails, the run still surfaces the price that moved, which is
+      // the part worth waking someone up for.
+      offers.push(...days.map((day) => this.#fromCalendar(day)));
+
+      const dates = cheapestDates(days, this.#detailDates);
+      for (const date of dates) {
+        if (aborted(signal) || callsUsed >= this.#maxLoads) break;
+        const leg = { origin: window.origin, destination: window.destination, date };
+
+        try {
+          await sleep(this.#delayMs);
+          const detailed = await this.#detail(leg, query.cabins);
+          consecutiveFailures = 0;
+          if (detailed.length > 0) {
+            // Replace the calendar placeholders for this date with the real thing.
+            for (let index = offers.length - 1; index >= 0; index -= 1) {
+              const offer = offers[index];
+              if (
+                offer !== undefined &&
+                offer.fidelity === 'calendar' &&
+                offer.flightDate === date &&
+                offer.origin === leg.origin &&
+                offer.destination === leg.destination
+              ) {
+                offers.splice(index, 1);
+              }
+            }
+            offers.push(...detailed);
+          }
+        } catch (error: unknown) {
+          this.log.warn({ provider: this.id, leg, err: error }, 'itinerary fetch failed');
+          await guard();
+        } finally {
+          callsUsed += 1;
+        }
+      }
+    }
+
+    // Every sweep failed and nothing was collected: this provider did not
+    // search, and saying so lets the run record why rather than reporting a
+    // successful search that happened to find nothing.
+    if (offers.length === 0 && sweeps > 0 && sweepFailures === sweeps) {
+      throw new ProviderUnavailableError(
+        this.id,
+        `every calendar sweep failed: ${describe(lastFailure)}`,
+      );
+    }
+
+    return { offers, callsUsed };
+  }
+
+  /**
+   * A calendar price as an offer. Seats, routing and carriers are unknown at
+   * this fidelity, so they carry conservative placeholders rather than
+   * flattering guesses.
+   */
+  #fromCalendar(day: AwardCalendarDay): AwardOffer {
+    return {
+      provider: this.id,
+      program: this.program,
+      origin: day.origin,
+      destination: day.destination,
+      flightDate: day.date,
+      cabin: day.cabin,
+      mileageCost: day.mileageCost,
+      taxesCents: day.taxesCents,
+      remainingSeats: 1,
+      direct: false,
+      airlines: [],
+      fidelity: 'calendar',
+    };
+  }
+
+  async #sweep(window: RouteWindow, cabins: readonly Cabin[]): Promise<AwardCalendarDay[]> {
+    return this.session.withPage(async (page) => {
+      const payload = await captureJson<unknown>({
+        page,
+        matches: (response) => this.matchesCalendar(response.url()),
+        trigger: () => this.openCalendar(page, window),
+      });
+      return this.parseCalendar(payload, window, cabins);
+    });
+  }
+
+  async #detail(leg: Leg, cabins: readonly Cabin[]): Promise<AwardOffer[]> {
+    return this.session.withPage(async (page) => {
+      const payload = await captureJson<unknown>({
+        page,
+        matches: (response) => this.matchesDetail(response.url()),
+        trigger: () => this.openDetail(page, leg),
+      });
+      return this.parseDetail(payload, leg, cabins);
+    });
+  }
+}

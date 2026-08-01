@@ -82,7 +82,6 @@ const cronExpression = z
   .refine((value) => cron.validate(value), 'must be a valid cron expression');
 
 const minScore = z.number().int().min(0).max(100);
-const maxNotificationsPerRun = z.number().int().min(0).max(50);
 const cooldownHours = z.number().int().min(0).max(24 * 30);
 
 export const preferencesUpdateSchema = z
@@ -94,7 +93,6 @@ export const preferencesUpdateSchema = z
     dateWindows: z.array(dateWindow),
     defaultSchedule: cronExpression,
     minScore,
-    maxNotificationsPerRun,
     cooldownHours,
   })
   .partial()
@@ -117,7 +115,6 @@ const jobOverrides = {
   dateWindows: z.array(dateWindow).nullable().optional(),
   schedule: cronExpression.nullable().optional(),
   minScore: minScore.nullable().optional(),
-  maxNotificationsPerRun: maxNotificationsPerRun.nullable().optional(),
   cooldownHours: cooldownHours.nullable().optional(),
 };
 

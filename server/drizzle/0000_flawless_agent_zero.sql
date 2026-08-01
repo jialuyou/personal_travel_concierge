@@ -73,6 +73,8 @@ CREATE TABLE "offers" (
 	"remaining_seats" integer DEFAULT 0 NOT NULL,
 	"direct" boolean DEFAULT false NOT NULL,
 	"airlines" text[] DEFAULT '{}' NOT NULL,
+	"fidelity" text DEFAULT 'itinerary' NOT NULL,
+	"fare_label" text,
 	"provider_last_seen" timestamp with time zone,
 	"first_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -89,8 +91,7 @@ CREATE TABLE "preferences" (
 	"programs" text[] DEFAULT '{}' NOT NULL,
 	"date_windows" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"default_schedule" text DEFAULT '0 * * * *' NOT NULL,
-	"min_score" integer DEFAULT 60 NOT NULL,
-	"max_notifications_per_run" integer DEFAULT 5 NOT NULL,
+	"min_score" integer DEFAULT 0 NOT NULL,
 	"cooldown_hours" integer DEFAULT 24 NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -129,6 +130,7 @@ CREATE TABLE "runs" (
 	"offers_seen" integer DEFAULT 0 NOT NULL,
 	"changes_detected" integer DEFAULT 0 NOT NULL,
 	"notifications_sent" integer DEFAULT 0 NOT NULL,
+	"problems" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"error" text
 );
 --> statement-breakpoint
@@ -146,7 +148,6 @@ CREATE TABLE "search_jobs" (
 	"date_windows" jsonb,
 	"schedule" text,
 	"min_score" integer,
-	"max_notifications_per_run" integer,
 	"cooldown_hours" integer,
 	"last_run_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

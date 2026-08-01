@@ -1,7 +1,7 @@
 /**
  * The event vocabulary of the platform. Agents publish these; anything that
- * needs to react subscribes. Nothing in the search path may call a notifier,
- * a ranker, or an analytics sink directly.
+ * needs to react subscribes. Nothing in the search path may call a notifier or
+ * an analytics sink directly.
  *
  * Adding an entry here is how a new capability joins the system.
  */
@@ -26,13 +26,17 @@ export interface EventMap {
     searchJobId: string;
     reason: 'quota' | 'disabled';
   };
-  /** Raised after change detection, before any ranking or filtering. */
+  /** Raised for every detected change, including ones already notified. */
   'award.changes.detected': {
     runId: string;
     searchJobId: string;
     offerChangeIds: string[];
   };
-  /** Raised after scoring, carrying only what survived the notification gate. */
+  /**
+   * What is actually worth telling someone about. Today that is every new or
+   * improved offer outside its cooldown: rare space is the point, so detecting
+   * the change is the filter and nothing is ranked or dropped.
+   */
   'award.opportunities.surfaced': {
     runId: string;
     searchJobId: string;

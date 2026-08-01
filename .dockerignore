@@ -1,0 +1,13 @@
+# The build context is the repository root, so anything not excluded here is
+# uploaded to the daemon on every build. node_modules alone is hundreds of
+# megabytes and is reinstalled inside the image regardless.
+node_modules
+**/node_modules
+**/dist
+.git
+.env
+*.log
+
+# Captured airline payloads from `npm run probe`. Large, local, and nothing in
+# the image reads them.
+server/probe-output

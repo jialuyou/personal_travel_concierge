@@ -17,7 +17,6 @@ function job(overrides: Partial<ResolvedSearchJob> = {}): ResolvedSearchJob {
     dateWindows: [{ kind: 'range', start: '2026-10-01', end: '2026-10-07' }],
     schedule: '0 * * * *',
     minScore: 60,
-    maxNotificationsPerRun: 5,
     cooldownHours: 24,
     lastRunAt: null,
     inherited: [],

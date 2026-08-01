@@ -56,11 +56,6 @@ export function resolveSearchJob(job: SearchJob, preferences: Preferences): Reso
     dateWindows: pick('dateWindows', job.dateWindows, preferences.dateWindows),
     schedule: pick('schedule', job.schedule, preferences.defaultSchedule),
     minScore: pick('minScore', job.minScore, preferences.minScore),
-    maxNotificationsPerRun: pick(
-      'maxNotificationsPerRun',
-      job.maxNotificationsPerRun,
-      preferences.maxNotificationsPerRun,
-    ),
     cooldownHours: pick('cooldownHours', job.cooldownHours, preferences.cooldownHours),
     lastRunAt: job.lastRunAt,
     inherited,

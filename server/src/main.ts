@@ -1,14 +1,32 @@
 import 'dotenv/config';
-import { capabilitiesOf, disabledCapabilityWarnings, loadConfig } from './config.js';
-import { createLogger } from './logger.js';
+import { capabilitiesOf, disabledCapabilityWarnings, loadConfig, type Config } from './config.js';
+import { createLogger, type Logger } from './logger.js';
 import { createDatabase } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { MemoryRepository } from './core/memory/repository.js';
+import { RunReader } from './core/memory/runs.js';
 import { seedLocalUser } from './core/memory/seed.js';
 import { singleUserResolver } from './api/context.js';
+import { InProcessEventBus } from './core/events/bus.js';
+import { DatabaseEventStore } from './core/events/store.js';
+import { DetectionStore } from './core/detection/store.js';
+import { ensureEmailChannel } from './core/notification/channels.js';
+import { EmailChannel } from './core/notification/email.js';
+import { NotificationService } from './core/notification/service.js';
+import type { NotificationChannel } from './core/notification/channel.js';
+import { AnthropicProvider } from './core/reasoning/anthropic.js';
+import type { LlmProvider } from './core/reasoning/llm.js';
 import { buildProviderRegistry } from './core/search/providers/index.js';
+import { AwardSearchAgent } from './agents/award-search.js';
+import { Scheduler } from './scheduler/scheduler.js';
 import { createApp } from './app.js';
 
+/**
+ * The composition root. Every wire between components is made here and nowhere
+ * else, which is what keeps the components themselves ignorant of each other:
+ * the agent does not construct a notifier, the notifier does not import the
+ * agent, and both can be built in a test with fakes instead.
+ */
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger(config.LOG_LEVEL, config.NODE_ENV !== 'production');
@@ -29,11 +47,49 @@ async function main(): Promise<void> {
   const owner = await seedLocalUser(memory);
   log.info({ userId: owner.id }, 'local owner ready');
 
+  if (config.MAIL_TO !== undefined) {
+    await ensureEmailChannel(handle.db, owner.id, config.MAIL_TO);
+  }
+
+  const bus = new InProcessEventBus({
+    store: new DatabaseEventStore(handle.db, log),
+    onHandlerError: (event, error) => {
+      log.error({ err: error, type: event.type }, 'event handler failed');
+    },
+  });
+
+  const detection = new DetectionStore(handle.db);
+  const runs = new RunReader(handle.db);
+
+  const notifications = new NotificationService({
+    db: handle.db,
+    bus,
+    detection,
+    channels: emailChannelOf(config),
+    llm: llmOf(config, log),
+    log,
+  });
+  const stopNotifying = notifications.start();
+
+  const agent = new AwardSearchAgent({ db: handle.db, bus, memory, detection, providers, log });
+
+  // The scheduler owns the overlap guard, so a manual trigger and a scheduled
+  // tick contend for the same lock rather than both starting a browser sweep.
+  const scheduler = new Scheduler({
+    memory,
+    log,
+    runJob: (userId, searchJobId, hooks) => agent.run(userId, searchJobId, hooks),
+  });
+  await scheduler.start();
+
   const app = createApp({
     db: handle.db,
     memory,
     capabilities,
     providers,
+    runs,
+    triggerRun: (userId, searchJobId, onRunOpened) =>
+      scheduler.trigger(userId, searchJobId, { onRunOpened }),
     resolveUser: singleUserResolver(owner.id),
     log,
   });
@@ -44,12 +100,53 @@ async function main(): Promise<void> {
 
   const shutdown = (signal: string): void => {
     log.info({ signal }, 'shutting down');
+    stopNotifying();
     server.close(() => {
-      void handle.close().then(() => process.exit(0));
+      // Chromium is a child process: leaving it behind on every restart is how
+      // a long-lived box ends up out of memory.
+      void Promise.allSettled([scheduler.stop(), providers.close(), handle.close()]).then(() => {
+        process.exit(0);
+      });
     });
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
+/**
+ * Configuration already guarantees these settings arrive together or not at
+ * all, so one check answers for the whole block.
+ */
+function emailChannelOf(config: Config): NotificationChannel[] {
+  if (
+    config.SMTP_HOST === undefined ||
+    config.SMTP_USER === undefined ||
+    config.SMTP_PASS === undefined ||
+    config.MAIL_FROM === undefined ||
+    config.MAIL_TO === undefined
+  ) {
+    return [];
+  }
+
+  return [
+    new EmailChannel({
+      host: config.SMTP_HOST,
+      port: config.SMTP_PORT,
+      user: config.SMTP_USER,
+      pass: config.SMTP_PASS,
+      from: config.MAIL_FROM,
+      to: config.MAIL_TO,
+    }),
+  ];
+}
+
+function llmOf(config: Config, log: Logger): LlmProvider | undefined {
+  if (config.ANTHROPIC_API_KEY === undefined) return undefined;
+  log.info({ model: config.ANTHROPIC_MODEL }, 'llm summaries enabled');
+  return new AnthropicProvider({
+    apiKey: config.ANTHROPIC_API_KEY,
+    model: config.ANTHROPIC_MODEL,
+  });
 }
 
 main().catch((error: unknown) => {

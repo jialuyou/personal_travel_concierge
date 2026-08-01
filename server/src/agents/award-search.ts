@@ -1,0 +1,306 @@
+/**
+ * The Award Search Agent.
+ *
+ * One run is: turn a saved job into concrete queries, ask every usable provider,
+ * work out what changed, and announce it. Each stage is a component that already
+ * exists and is tested on its own; this file is the sequence and the bookkeeping,
+ * deliberately thin so the interesting logic never ends up only reachable through
+ * a full run.
+ *
+ * Announcing is where it stops. The agent does not know whether email is
+ * configured — it publishes what it found and returns. That is what lets
+ * notification, the dashboard, and later agents all consume the same run without
+ * any of them being wired into search.
+ */
+
+import { eq } from 'drizzle-orm';
+import type { Database } from '../db/client.js';
+import { runs } from '../db/schema.js';
+import type { Logger } from '../logger.js';
+import type { EventBus } from '../core/events/bus.js';
+import type { DetectionStore, RecordedChange } from '../core/detection/store.js';
+import { isNotifiable } from '../core/detection/classify.js';
+import type { MemoryRepository } from '../core/memory/repository.js';
+import type { ResolvedSearchJob } from '../core/memory/model.js';
+import { expandSearchJob } from '../core/search/expansion.js';
+import type { AwardOffer, AwardSearchQuery } from '../core/search/model.js';
+import type { SearchProvider } from '../core/search/provider.js';
+import type { ProviderRegistry } from '../core/search/registry.js';
+
+export interface AwardSearchAgentOptions {
+  db: Database;
+  bus: EventBus;
+  memory: MemoryRepository;
+  detection: DetectionStore;
+  providers: ProviderRegistry;
+  log: Logger;
+  now?: () => Date;
+}
+
+export interface RunOutcome {
+  runId: string;
+  offersSeen: number;
+  changesDetected: number;
+  surfaced: number;
+  problems: string[];
+}
+
+export interface RunOptions {
+  signal?: AbortSignal;
+  /**
+   * Fires as soon as the run has an id, before any searching. A scrape can run
+   * for minutes, so a caller that wants to hand back something pollable needs
+   * the id long before the outcome.
+   */
+  onRunOpened?: (runId: string) => void;
+}
+
+export class AwardSearchAgent {
+  readonly id = 'award-search';
+  readonly displayName = 'Award Search';
+
+  readonly #db: Database;
+  readonly #bus: EventBus;
+  readonly #memory: MemoryRepository;
+  readonly #detection: DetectionStore;
+  readonly #providers: ProviderRegistry;
+  readonly #log: Logger;
+  readonly #now: () => Date;
+
+  constructor(options: AwardSearchAgentOptions) {
+    this.#db = options.db;
+    this.#bus = options.bus;
+    this.#memory = options.memory;
+    this.#detection = options.detection;
+    this.#providers = options.providers;
+    this.#log = options.log;
+    this.#now = options.now ?? ((): Date => new Date());
+  }
+
+  async run(userId: string, searchJobId: string, options: RunOptions = {}): Promise<RunOutcome> {
+    const job = await this.#memory.resolveSearchJob(userId, searchJobId);
+    if (job === null) throw new Error(`no such search job: ${searchJobId}`);
+
+    const started = this.#now();
+    const runId = await this.#openRun(userId, job, started);
+    options.onRunOpened?.(runId);
+    await this.#bus.publish('search.run.started', userId, {
+      runId,
+      searchJobId,
+      agentId: this.id,
+    });
+
+    try {
+      const outcome = await this.#execute(userId, job, runId, options.signal);
+      await this.#memory.markRan(searchJobId, this.#now());
+      return outcome;
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.#db
+        .update(runs)
+        .set({ status: 'failed', finishedAt: this.#now(), error: message })
+        .where(eq(runs.id, runId));
+      await this.#bus.publish('search.run.failed', userId, {
+        runId,
+        searchJobId,
+        error: message,
+      });
+      throw error;
+    }
+  }
+
+  async #execute(
+    userId: string,
+    job: ResolvedSearchJob,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<RunOutcome> {
+    const expansion = expandSearchJob(job, { now: this.#now() });
+    // Every source is asked. Which loyalty programmes the user cares about is
+    // carried on the query and applied to results — a programme is not a
+    // provider, and United's site is where Aeroplan space is often visible.
+    const { providers, problems: providerProblems } = this.#providers.select();
+    const problems = [...expansion.problems, ...providerProblems];
+
+    // A job that expands to nothing is a configuration mistake, not a failure,
+    // and reporting it as a clean run with a reason is more useful than an
+    // exception that says only "no results".
+    if (expansion.queries.length === 0 || providers.length === 0) {
+      problems.push(
+        expansion.queries.length === 0
+          ? 'nothing to search — check origins, destinations and dates'
+          : 'no usable search provider',
+      );
+      await this.#closeRun(runId, {
+        offersSeen: 0,
+        changesDetected: 0,
+        callsUsed: 0,
+        problems,
+        searched: false,
+      });
+      await this.#bus.publish('search.run.completed', userId, {
+        runId,
+        searchJobId: job.id,
+        offersSeen: 0,
+        changesDetected: 0,
+      });
+      return { runId, offersSeen: 0, changesDetected: 0, surfaced: 0, problems };
+    }
+
+    const { offers, callsUsed, searched } = await this.#search(
+      expansion.queries,
+      providers,
+      problems,
+      signal,
+    );
+
+    const changes = await this.#detection.record({
+      userId,
+      runId,
+      searchJobId: job.id,
+      queries: expansion.queries,
+      providerIds: providers.map((provider) => provider.id),
+      observed: offers,
+      now: this.#now(),
+    });
+
+    await this.#closeRun(runId, {
+      offersSeen: offers.length,
+      changesDetected: changes.length,
+      callsUsed,
+      problems,
+      searched,
+    });
+    await this.#bus.publish('search.run.completed', userId, {
+      runId,
+      searchJobId: job.id,
+      offersSeen: offers.length,
+      changesDetected: changes.length,
+    });
+
+    if (changes.length > 0) {
+      await this.#bus.publish('award.changes.detected', userId, {
+        runId,
+        searchJobId: job.id,
+        offerChangeIds: changes.map((change) => change.id),
+      });
+    }
+
+    const surfaced = await this.#surface(userId, job, runId, changes);
+    return {
+      runId,
+      offersSeen: offers.length,
+      changesDetected: changes.length,
+      surfaced: surfaced.length,
+      problems,
+    };
+  }
+
+  /**
+   * Runs every provider over every query.
+   *
+   * One provider failing does not fail the run. These are scraped sites: a
+   * bot challenge on American should never cost you United's results.
+   */
+  async #search(
+    queries: readonly AwardSearchQuery[],
+    providers: readonly SearchProvider[],
+    problems: string[],
+    signal?: AbortSignal,
+  ): Promise<{ offers: AwardOffer[]; callsUsed: number; searched: boolean }> {
+    const offers: AwardOffer[] = [];
+    let callsUsed = 0;
+    let searched = false;
+
+    for (const provider of providers) {
+      for (const query of queries) {
+        if (signal?.aborted === true) break;
+        try {
+          const result = await provider.search(query, signal);
+          offers.push(...result.offers);
+          callsUsed += result.callsUsed;
+          searched = true;
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.#log.warn({ provider: provider.id, err: error }, 'provider search failed');
+          problems.push(`${provider.id}: ${message}`);
+        }
+      }
+    }
+
+    return { offers, callsUsed, searched };
+  }
+
+  /**
+   * Decides what is worth telling someone about, and says so.
+   *
+   * Two filters, both about repetition rather than merit: withdrawals are
+   * recorded but never emailed, and an award already reported stays quiet until
+   * its cooldown expires. Nothing is dropped for being insufficiently good.
+   */
+  async #surface(
+    userId: string,
+    job: ResolvedSearchJob,
+    runId: string,
+    changes: readonly RecordedChange[],
+  ): Promise<string[]> {
+    const candidates = changes.filter((change) => isNotifiable(change.kind));
+    if (candidates.length === 0) return [];
+
+    const since = new Date(this.#now().getTime() - job.cooldownHours * 3_600_000);
+    const quiet = await this.#detection.recentlyNotified(
+      userId,
+      candidates.map((change) => change.offerId),
+      since,
+    );
+
+    const surfaced = candidates.filter((change) => !quiet.has(change.offerId));
+    if (surfaced.length === 0) return [];
+
+    await this.#bus.publish('award.opportunities.surfaced', userId, {
+      runId,
+      searchJobId: job.id,
+      offerChangeIds: surfaced.map((change) => change.id),
+    });
+    return surfaced.map((change) => change.id);
+  }
+
+  async #openRun(userId: string, job: ResolvedSearchJob, at: Date): Promise<string> {
+    const rows = await this.#db
+      .insert(runs)
+      .values({ userId, searchJobId: job.id, agentId: this.id, status: 'running', startedAt: at })
+      .returning({ id: runs.id });
+    const id = rows[0]?.id;
+    if (id === undefined) throw new Error('failed to open run');
+    return id;
+  }
+
+  /**
+   * `searched` is the difference between "looked and found nothing", which is
+   * an ordinary result, and "never managed to look", which is a failure however
+   * calmly it ends. Only the first deserves to be called a success.
+   */
+  async #closeRun(
+    runId: string,
+    totals: {
+      offersSeen: number;
+      changesDetected: number;
+      callsUsed: number;
+      problems: readonly string[];
+      searched: boolean;
+    },
+  ): Promise<void> {
+    await this.#db
+      .update(runs)
+      .set({
+        status: totals.searched ? 'succeeded' : 'failed',
+        finishedAt: this.#now(),
+        offersSeen: totals.offersSeen,
+        changesDetected: totals.changesDetected,
+        providerCallsUsed: totals.callsUsed,
+        problems: [...totals.problems],
+        error: totals.searched ? null : (totals.problems[0] ?? 'no provider completed a search'),
+      })
+      .where(eq(runs.id, runId));
+  }
+}

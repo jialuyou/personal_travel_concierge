@@ -1,5 +1,5 @@
 {
-  "id": "ccdb376b-c249-4667-ae7b-c7ce64e47a1e",
+  "id": "8660dc04-d1de-46d9-88a6-2ce9651c6ac3",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -686,6 +686,19 @@
           "notNull": true,
           "default": "'{}'"
         },
+        "fidelity": {
+          "name": "fidelity",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'itinerary'"
+        },
+        "fare_label": {
+          "name": "fare_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "provider_last_seen": {
           "name": "provider_last_seen",
           "type": "timestamp with time zone",
@@ -851,14 +864,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 60
-        },
-        "max_notifications_per_run": {
-          "name": "max_notifications_per_run",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 5
+          "default": 0
         },
         "cooldown_hours": {
           "name": "cooldown_hours",
@@ -1108,6 +1114,13 @@
           "notNull": true,
           "default": 0
         },
+        "problems": {
+          "name": "problems",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
         "error": {
           "name": "error",
           "type": "text",
@@ -1253,12 +1266,6 @@
         },
         "min_score": {
           "name": "min_score",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "max_notifications_per_run": {
-          "name": "max_notifications_per_run",
           "type": "integer",
           "primaryKey": false,
           "notNull": false

@@ -31,7 +31,6 @@ export interface Preferences {
   dateWindows: DateWindow[];
   defaultSchedule: string;
   minScore: number;
-  maxNotificationsPerRun: number;
   cooldownHours: number;
   updatedAt: Date;
 }
@@ -55,7 +54,6 @@ export interface SearchJob {
   dateWindows: DateWindow[] | null;
   schedule: string | null;
   minScore: number | null;
-  maxNotificationsPerRun: number | null;
   cooldownHours: number | null;
   lastRunAt: Date | null;
   createdAt: Date;
@@ -73,7 +71,6 @@ export const INHERITABLE_FIELDS = [
   'dateWindows',
   'schedule',
   'minScore',
-  'maxNotificationsPerRun',
   'cooldownHours',
 ] as const;
 
@@ -96,7 +93,6 @@ export interface ResolvedSearchJob {
   dateWindows: DateWindow[];
   schedule: string;
   minScore: number;
-  maxNotificationsPerRun: number;
   cooldownHours: number;
   lastRunAt: Date | null;
   /** Fields that came from preferences, so clients can label them as such. */
@@ -125,7 +121,6 @@ export interface SearchJobInput {
   dateWindows?: DateWindow[] | null | undefined;
   schedule?: string | null | undefined;
   minScore?: number | null | undefined;
-  maxNotificationsPerRun?: number | null | undefined;
   cooldownHours?: number | null | undefined;
 }
 

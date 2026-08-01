@@ -19,7 +19,6 @@ export interface PreferencesResource {
   dateWindows: Preferences['dateWindows'];
   defaultSchedule: string;
   minScore: number;
-  maxNotificationsPerRun: number;
   cooldownHours: number;
   updatedAt: string;
 }
@@ -33,7 +32,6 @@ export function presentPreferences(preferences: Preferences): PreferencesResourc
     dateWindows: preferences.dateWindows,
     defaultSchedule: preferences.defaultSchedule,
     minScore: preferences.minScore,
-    maxNotificationsPerRun: preferences.maxNotificationsPerRun,
     cooldownHours: preferences.cooldownHours,
     updatedAt: preferences.updatedAt.toISOString(),
   };
@@ -59,7 +57,6 @@ export interface SearchJobResource {
     dateWindows: ResolvedSearchJob['dateWindows'] | null;
     schedule: string | null;
     minScore: number | null;
-    maxNotificationsPerRun: number | null;
     cooldownHours: number | null;
   };
   effective: {
@@ -70,7 +67,6 @@ export interface SearchJobResource {
     dateWindows: ResolvedSearchJob['dateWindows'];
     schedule: string;
     minScore: number;
-    maxNotificationsPerRun: number;
     cooldownHours: number;
   };
   inherited: InheritableField[];
@@ -96,7 +92,6 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       dateWindows: job.dateWindows,
       schedule: job.schedule,
       minScore: job.minScore,
-      maxNotificationsPerRun: job.maxNotificationsPerRun,
       cooldownHours: job.cooldownHours,
     },
     effective: {
@@ -107,7 +102,6 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       dateWindows: resolved.dateWindows,
       schedule: resolved.schedule,
       minScore: resolved.minScore,
-      maxNotificationsPerRun: resolved.maxNotificationsPerRun,
       cooldownHours: resolved.cooldownHours,
     },
     inherited: resolved.inherited,

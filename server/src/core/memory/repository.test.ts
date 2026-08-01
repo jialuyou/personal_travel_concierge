@@ -56,8 +56,7 @@ describe.skipIf(connectionString === undefined)('MemoryRepository', () => {
       const prefs = await repository.getPreferences(userId);
       expect(prefs.cabins).toEqual(['J', 'F']);
       expect(prefs.defaultSchedule).toBe('0 * * * *');
-      expect(prefs.minScore).toBe(60);
-      expect(prefs.maxNotificationsPerRun).toBe(5);
+      expect(prefs.minScore).toBe(0);
       expect(prefs.cooldownHours).toBe(24);
       expect(prefs.home).toEqual({ airports: [], regions: [] });
     });
@@ -83,7 +82,7 @@ describe.skipIf(connectionString === undefined)('MemoryRepository', () => {
 
     it('keeps preferences separate between users', async () => {
       await repository.updatePreferences(userId, { minScore: 10 });
-      expect((await repository.getPreferences(otherUserId)).minScore).toBe(60);
+      expect((await repository.getPreferences(otherUserId)).minScore).toBe(0);
     });
   });
 
@@ -95,7 +94,7 @@ describe.skipIf(connectionString === undefined)('MemoryRepository', () => {
       expect(job.minScore).toBeNull();
 
       const resolved = await repository.resolveSearchJob(userId, job.id);
-      expect(resolved?.minScore).toBe(60);
+      expect(resolved?.minScore).toBe(0);
       expect(resolved?.inherited).toContain('minScore');
     });
 
@@ -128,7 +127,7 @@ describe.skipIf(connectionString === undefined)('MemoryRepository', () => {
       expect(updated?.minScore).toBeNull();
 
       const resolved = await repository.resolveSearchJob(userId, job.id);
-      expect(resolved?.minScore).toBe(60);
+      expect(resolved?.minScore).toBe(0);
       expect(resolved?.inherited).toContain('minScore');
     });
 

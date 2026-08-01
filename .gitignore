@@ -7,6 +7,8 @@ node_modules/
 # Personal files — never commit
 /*.md
 !README.md
+# Handoff notes, meant to travel with the repo.
+!CONTEXT.md
 *.pdf
 /*.png
 /*.jpg
@@ -18,3 +20,7 @@ node_modules/
 
 # Personal trip data backup (never commit)
 trip-history-backup.json
+
+# Raw airline responses saved by `npm run probe`. Large, and they can carry
+# session identifiers from the browser that captured them.
+server/probe-output/

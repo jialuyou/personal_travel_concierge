@@ -256,7 +256,7 @@ describe.skipIf(connectionString === undefined)('public API', () => {
     it('returns schema defaults before anything is set', async () => {
       const { body } = await api<PreferencesResource>('GET', '/v1/preferences');
       expect(body.cabins).toEqual(['J', 'F']);
-      expect(body.minScore).toBe(60);
+      expect(body.minScore).toBe(0);
     });
 
     it('patches only the supplied fields', async () => {
@@ -380,6 +380,29 @@ describe.skipIf(connectionString === undefined)('public API', () => {
       listenAs(otherUserId);
       const { body } = await api<SearchJobListBody>('GET', '/v1/search-jobs');
       expect(body.searchJobs.map((job) => job.name)).toEqual(['Theirs']);
+    });
+  });
+
+  /**
+   * This app is built without the agent side wired in, which is a supported
+   * deployment: the API can be served by a process that runs no browser. What
+   * matters is that it says so rather than pretending to have started a run.
+   */
+  describe('without agents wired in', () => {
+    it.each([
+      ['GET', '/v1/runs'],
+      ['GET', '/v1/findings'],
+      ['GET', '/v1/notifications'],
+    ])('refuses %s %s with a reason', async (method, path) => {
+      const { status, body } = await api<ApiErrorBody>(method, path);
+      expect(status).toBe(503);
+      expect(body.error.code).toBe('unavailable');
+    });
+
+    it('refuses to start a run', async () => {
+      const job = await memory.createSearchJob(userId, { name: 'Tokyo' });
+      const { status } = await api<ApiErrorBody>('POST', `/v1/search-jobs/${job.id}/run`);
+      expect(status).toBe(503);
     });
   });
 

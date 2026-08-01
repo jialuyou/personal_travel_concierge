@@ -48,6 +48,27 @@ const schema = z
     FIXTURE_PROVIDER: blank(z.enum(['auto', 'on', 'off']).default('auto')),
     FIXTURE_SEED: blank(z.coerce.number().int().nonnegative().default(0)),
 
+    // Airline sites to read directly, comma-separated. Empty launches no
+    // browser at all, which is the default only because neither provider works
+    // yet: United rejects headless browsers and its search cannot be reached by
+    // URL. Enabling one today produces failed runs rather than availability.
+    //
+    // Deliberately not wrapped in blank(): an empty value here is a decision
+    // rather than an omission, and the one machine that cannot run Chromium is
+    // exactly the one that must not have it started by a fallback.
+    BROWSER_PROVIDERS: z.string().default(''),
+    // Defaults to headed, which is unusual for a server and not a preference.
+    // United's edge resets the connection for headless Chromium before serving
+    // anything, while the identical request from a headed browser is answered
+    // normally. The container supplies a virtual display so it can comply; see
+    // the Dockerfile. Set true only to confirm that behaviour has changed.
+    BROWSER_HEADLESS: blank(
+      z
+        .enum(['true', 'false'])
+        .default('false')
+        .transform((value) => value === 'true'),
+    ),
+
     // Base URL of the Sarif server, used for cash-fare baselines.
     APP_BASE_URL: blank(z.string().url().default('http://app:3001')),
 

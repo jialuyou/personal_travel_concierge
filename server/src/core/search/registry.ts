@@ -26,6 +26,7 @@ export interface ProviderStatus {
 export class ProviderRegistry {
   readonly #providers = new Map<string, SearchProvider>();
   readonly #unavailable: UnavailableProvider[] = [];
+  readonly #teardown: (() => Promise<void>)[] = [];
 
   register(provider: SearchProvider): void {
     if (this.#providers.has(provider.id)) {
@@ -82,6 +83,20 @@ export class ProviderRegistry {
       providers.push(provider);
     }
     return { providers, problems };
+  }
+
+  /**
+   * Registers a resource to release on shutdown, such as the shared browser.
+   * Providers share expensive things, so ownership of them sits with the
+   * registry rather than with whichever provider happened to create one.
+   */
+  onClose(release: () => Promise<void>): void {
+    this.#teardown.push(release);
+  }
+
+  /** Best effort: one stuck resource must not prevent releasing the rest. */
+  async close(): Promise<void> {
+    await Promise.allSettled(this.#teardown.map((release) => release()));
   }
 
   /** Everything known about sources in this deployment, for /health and the UI. */

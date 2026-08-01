@@ -11,7 +11,6 @@ const preferences: Preferences = {
   dateWindows: [{ kind: 'flexible', around: '2026-10-01', plusMinusDays: 3 }],
   defaultSchedule: '0 * * * *',
   minScore: 60,
-  maxNotificationsPerRun: 5,
   cooldownHours: 24,
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 };
@@ -31,7 +30,6 @@ const bareJob: SearchJob = {
   dateWindows: null,
   schedule: null,
   minScore: null,
-  maxNotificationsPerRun: null,
   cooldownHours: null,
   lastRunAt: null,
   createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -48,7 +46,6 @@ describe('resolveSearchJob', () => {
     expect(resolved.dateWindows).toEqual(preferences.dateWindows);
     expect(resolved.schedule).toBe('0 * * * *');
     expect(resolved.minScore).toBe(60);
-    expect(resolved.maxNotificationsPerRun).toBe(5);
     expect(resolved.cooldownHours).toBe(24);
   });
 

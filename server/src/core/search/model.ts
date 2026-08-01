@@ -11,6 +11,32 @@ export const CABINS: readonly Cabin[] = ['Y', 'W', 'J', 'F'];
 /** Ordered worst to best, so "better cabin" is a numeric comparison. */
 export const CABIN_RANK: Record<Cabin, number> = { Y: 0, W: 1, J: 2, F: 3 };
 
+/**
+ * How much a provider actually told us about an offer.
+ *
+ * Airline flexible-date calendars price a whole month in one request but say
+ * only "this date costs this much". Fetching a single day's itineraries costs
+ * another request and adds seats, carriers and fare type. Recording which we
+ * have keeps a notification honest about what it knows.
+ */
+export type OfferFidelity = 'calendar' | 'itinerary';
+
+/**
+ * The cheapest award price on one date, as a flexible-date calendar reports
+ * it. Monitoring runs on these because they are cheap to collect; itineraries
+ * are fetched only once a price is worth acting on.
+ */
+export interface AwardCalendarDay {
+  origin: string;
+  destination: string;
+  date: string;
+  cabin: Cabin;
+  mileageCost: number;
+  taxesCents: number;
+  /** Set when the airline itself flags the date as a low, e.g. United's "Lowest". */
+  flaggedLowest?: boolean;
+}
+
 /** A single award opportunity as observed at a point in time. */
 export interface AwardOffer {
   /** SearchProvider id that observed this, e.g. "seats-aero". */
@@ -32,6 +58,17 @@ export interface AwardOffer {
   airlines: string[];
   /** When the provider last verified this, if it reports freshness. */
   providerLastSeen?: Date;
+
+  /**
+   * Defaults to itinerary-level. A calendar-level offer carries a real price
+   * but placeholder seats, routing and carriers, so anything presenting it
+   * must not claim more than the airline said.
+   */
+  fidelity?: OfferFidelity;
+  /** The airline's own fare label, e.g. "Saver Award" — the thing worth knowing. */
+  fareLabel?: string;
+  /** True when a premium price is only partly in that cabin. */
+  mixedCabin?: boolean;
 }
 
 /** A fully expanded query. Origins and destinations are concrete IATA codes. */

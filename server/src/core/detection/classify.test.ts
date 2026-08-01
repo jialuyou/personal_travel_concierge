@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import type { AwardOffer } from '../search/model.js';
+import { classifyChanges, isNotifiable, type KnownOffer } from './classify.js';
+import { dedupeOffers, fingerprintOf } from './fingerprint.js';
+
+function offer(overrides: Partial<AwardOffer> = {}): AwardOffer {
+  return {
+    provider: 'united',
+    program: 'united',
+    origin: 'SFO',
+    destination: 'PEK',
+    flightDate: '2026-10-21',
+    cabin: 'J',
+    mileageCost: 80_000,
+    taxesCents: 560,
+    remainingSeats: 2,
+    direct: true,
+    airlines: ['UA'],
+    ...overrides,
+  };
+}
+
+function known(overrides: Partial<KnownOffer> = {}): KnownOffer {
+  return {
+    id: 'offer-1',
+    fingerprint: fingerprintOf(offer()),
+    mileageCost: 80_000,
+    remainingSeats: 2,
+    disappearedAt: null,
+    ...overrides,
+  };
+}
+
+function scenario(observedOffers: AwardOffer[], knownOffers: KnownOffer[]) {
+  const observed = new Map(observedOffers.map((o) => [fingerprintOf(o), o]));
+  const knownMap = new Map(knownOffers.map((k) => [k.fingerprint, k]));
+  return classifyChanges({
+    observed,
+    known: knownMap,
+    covered: new Set(knownMap.keys()),
+  });
+}
+
+describe('fingerprintOf', () => {
+  it('is stable across the things that change while the award stays the same', () => {
+    const before = offer({ mileageCost: 80_000, remainingSeats: 2 });
+    const after = offer({ mileageCost: 60_000, remainingSeats: 7, direct: false });
+    expect(fingerprintOf(after)).toBe(fingerprintOf(before));
+  });
+
+  it('separates awards that are genuinely different bookings', () => {
+    const base = fingerprintOf(offer());
+    expect(fingerprintOf(offer({ cabin: 'F' }))).not.toBe(base);
+    expect(fingerprintOf(offer({ flightDate: '2026-10-22' }))).not.toBe(base);
+    expect(fingerprintOf(offer({ destination: 'PVG' }))).not.toBe(base);
+    expect(fingerprintOf(offer({ provider: 'american' }))).not.toBe(base);
+  });
+
+  it('ignores airport code casing', () => {
+    expect(fingerprintOf(offer({ origin: 'sfo' }))).toBe(fingerprintOf(offer()));
+  });
+});
+
+describe('dedupeOffers', () => {
+  it('keeps the cheapest when one run sees an award twice', () => {
+    const kept = dedupeOffers([offer({ mileageCost: 90_000 }), offer({ mileageCost: 70_000 })]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.mileageCost).toBe(70_000);
+  });
+
+  // A calendar sweep and an itinerary fetch routinely both see the same date.
+  it('prefers the fuller observation at equal price', () => {
+    const kept = dedupeOffers([
+      offer({ fidelity: 'calendar', remainingSeats: 1 }),
+      offer({ fidelity: 'itinerary', remainingSeats: 4 }),
+    ]);
+    expect(kept[0]?.fidelity).toBe('itinerary');
+  });
+});
+
+describe('classifyChanges', () => {
+  it('reports an award nobody has seen before', () => {
+    const changes = scenario([offer()], []);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.kind).toBe('new');
+    expect(changes[0]?.previousMileage).toBeNull();
+  });
+
+  it('says nothing about an award that has not moved', () => {
+    expect(scenario([offer()], [known()])).toEqual([]);
+  });
+
+  it('reports a real price drop', () => {
+    const changes = scenario([offer({ mileageCost: 60_000 })], [known({ mileageCost: 80_000 })]);
+    expect(changes[0]?.kind).toBe('cheaper');
+    expect(changes[0]?.previousMileage).toBe(80_000);
+    expect(changes[0]?.newMileage).toBe(60_000);
+  });
+
+  // Calendar and itinerary views round differently, so a small delta is a
+  // measurement artefact rather than the airline changing its mind.
+  it('ignores a price wobble too small to act on', () => {
+    expect(scenario([offer({ mileageCost: 79_500 })], [known({ mileageCost: 80_000 })])).toEqual([]);
+  });
+
+  it('does not report a price going up', () => {
+    expect(scenario([offer({ mileageCost: 95_000 })], [known({ mileageCost: 80_000 })])).toEqual([]);
+  });
+
+  it('reports seats opening up when space was scarce', () => {
+    const changes = scenario([offer({ remainingSeats: 2 })], [known({ remainingSeats: 1 })]);
+    expect(changes[0]?.kind).toBe('more_seats');
+  });
+
+  it('stays quiet when seats grow but were never scarce', () => {
+    expect(scenario([offer({ remainingSeats: 6 })], [known({ remainingSeats: 4 })])).toEqual([]);
+  });
+
+  it('treats a returning award as news again', () => {
+    const changes = scenario([offer()], [known({ disappearedAt: new Date('2026-07-01') })]);
+    expect(changes[0]?.kind).toBe('new');
+  });
+
+  it('records an award that has been withdrawn', () => {
+    const changes = scenario([], [known()]);
+    expect(changes[0]?.kind).toBe('gone');
+    expect(changes[0]?.newMileage).toBeNull();
+  });
+
+  // The distinction that keeps a narrow search from declaring the rest of the
+  // world sold out.
+  it('does not call an award gone when the run never looked for it', () => {
+    const elsewhere = known({ fingerprint: 'elsewhere', id: 'offer-2' });
+    const changes = classifyChanges({
+      observed: new Map(),
+      known: new Map([[elsewhere.fingerprint, elsewhere]]),
+      covered: new Set(),
+    });
+    expect(changes).toEqual([]);
+  });
+
+  it('does not report the same award as gone twice', () => {
+    const changes = scenario([], [known({ disappearedAt: new Date('2026-07-01') })]);
+    expect(changes).toEqual([]);
+  });
+});
+
+describe('isNotifiable', () => {
+  it('emails on anything newly bookable', () => {
+    expect(isNotifiable('new')).toBe(true);
+    expect(isNotifiable('cheaper')).toBe(true);
+    expect(isNotifiable('more_seats')).toBe(true);
+  });
+
+  it('keeps withdrawals out of the inbox', () => {
+    expect(isNotifiable('gone')).toBe(false);
+  });
+});

@@ -11,36 +11,76 @@ import type { Config } from '../../../config.js';
 import type { Logger } from '../../../logger.js';
 import type { SearchProvider } from '../provider.js';
 import { ProviderRegistry } from '../registry.js';
+import { AmericanProvider } from './american/provider.js';
+import { BrowserSession } from './browser/session.js';
+import type { BrowserProviderOptions } from './browser/provider.js';
 import { FixtureSearchProvider } from './fixture.js';
+import { UnitedProvider } from './united/provider.js';
 
 export interface ProviderFactory {
   id: string;
   displayName: string;
   /** Returns the provider, or the reason an operator cannot use it yet. */
-  create(config: Config): SearchProvider | { unavailable: string };
+  create(options: BrowserProviderOptions): SearchProvider;
 }
 
 /**
- * Real sources, in preference order. Empty until the first one lands; the
- * fixture provider below keeps the platform exercisable until then.
+ * Sources that read an airline's own site. In preference order: United prices
+ * a month per request where American prices a week, so it answers a given
+ * search for a fraction of the page loads.
  */
-const SOURCES: ProviderFactory[] = [];
+const BROWSER_SOURCES: ProviderFactory[] = [
+  {
+    id: 'united',
+    displayName: 'United MileagePlus',
+    create: (options) => new UnitedProvider(options),
+  },
+  {
+    id: 'american',
+    displayName: 'American AAdvantage',
+    create: (options) => new AmericanProvider(options),
+  },
+];
 
 export function buildProviderRegistry(config: Config, log: Logger): ProviderRegistry {
   const registry = new ProviderRegistry();
 
-  for (const source of SOURCES) {
-    const created = source.create(config);
-    if ('unavailable' in created) {
+  const requested = new Set(
+    (config.BROWSER_PROVIDERS ?? '')
+      .split(',')
+      .map((id) => id.trim().toLowerCase())
+      .filter((id) => id.length > 0),
+  );
+
+  // One browser for every airline, created only if something wants it, so a
+  // deployment that has turned them all off never launches Chromium.
+  let session: BrowserSession | undefined;
+  const sessionFor = (): BrowserSession => {
+    if (session === undefined) {
+      session = new BrowserSession({ headless: config.BROWSER_HEADLESS ?? true, log });
+      const owned = session;
+      registry.onClose(() => owned.close());
+    }
+    return session;
+  };
+
+  for (const source of BROWSER_SOURCES) {
+    if (!requested.has(source.id)) {
       registry.registerUnavailable({
         id: source.id,
         displayName: source.displayName,
-        reason: created.unavailable,
+        reason: 'not listed in BROWSER_PROVIDERS',
       });
       continue;
     }
-    registry.register(created);
+    registry.register(source.create({ session: sessionFor(), log }));
   }
+
+  registry.registerUnavailable({
+    id: 'seats-aero',
+    displayName: 'Seats.aero Partner API',
+    reason: 'not implemented yet',
+  });
 
   // `auto` retires the fixture the moment a real source appears, so fabricated
   // availability can never be emailed as though it were bookable.

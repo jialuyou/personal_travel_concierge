@@ -12,6 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { OfferFidelity } from '../core/search/model.js';
 
 /** Seats.aero cabin codes: economy, premium economy, business, first. */
 export const cabinEnum = pgEnum('cabin', ['Y', 'W', 'J', 'F']);
@@ -41,7 +42,15 @@ export type DateWindow =
   | { kind: 'flexible'; around: string; plusMinusDays: number }
   | { kind: 'holiday'; name: string; padDays: number };
 
-/** One weighted input to an opportunity score, kept for explainability. */
+/**
+ * One weighted input to an opportunity score, kept for explainability.
+ *
+ * Nothing computes these yet. Business-class saver space is rare enough that
+ * the MVP notifies on every new or improved offer and lets change detection do
+ * the filtering, so `score` and `scoreFactors` stay null. The shape is kept
+ * because ranking is on the roadmap and adding it back should not be a
+ * migration.
+ */
 export interface ScoreFactor {
   key: string;
   label: string;
@@ -91,8 +100,14 @@ export const preferences = pgTable('preferences', {
 
   /** Defaults inherited by search jobs that do not override them. */
   defaultSchedule: text('default_schedule').notNull().default('0 * * * *'),
-  minScore: integer('min_score').notNull().default(60),
-  maxNotificationsPerRun: integer('max_notifications_per_run').notNull().default(5),
+  /** Reserved for ranking; see ScoreFactor. Nothing reads it today. */
+  minScore: integer('min_score').notNull().default(0),
+  /**
+   * How long an offer stays quiet after being notified, so an unchanged award
+   * is not re-sent every hour. This is the only volume control: it suppresses
+   * repeats rather than capping finds, because a cap would silently discard
+   * the rarest results in a busy run.
+   */
   cooldownHours: integer('cooldown_hours').notNull().default(24),
 
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -124,7 +139,6 @@ export const searchJobs = pgTable(
     /** Standard five-field cron expression, evaluated in UTC. */
     schedule: text('schedule'),
     minScore: integer('min_score'),
-    maxNotificationsPerRun: integer('max_notifications_per_run'),
     cooldownHours: integer('cooldown_hours'),
 
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),
@@ -155,6 +169,13 @@ export const runs = pgTable(
     offersSeen: integer('offers_seen').notNull().default(0),
     changesDetected: integer('changes_detected').notNull().default(0),
     notificationsSent: integer('notifications_sent').notNull().default(0),
+    /**
+     * Non-fatal trouble: a blocked provider, a job that expanded to nothing.
+     * Separate from `error` because a run can complete usefully while one
+     * source was unreachable, and a monitor that reports a clean success when
+     * it could not actually look is worse than one that fails loudly.
+     */
+    problems: jsonb('problems').$type<string[]>().notNull().default([]),
     error: text('error'),
   },
   (t) => [index('runs_job_started_idx').on(t.searchJobId, t.startedAt)],
@@ -190,6 +211,16 @@ export const offers = pgTable(
     remainingSeats: integer('remaining_seats').notNull().default(0),
     direct: boolean('direct').notNull().default(false),
     airlines: text('airlines').array().notNull().default([]),
+
+    /**
+     * Whether this came from a flexible-date calendar or a full itinerary. A
+     * calendar price is real but its seat count and carriers are placeholders,
+     * so anything presenting the offer needs to know not to state them as fact.
+     * Text rather than an enum so a third fidelity never needs a migration.
+     */
+    fidelity: text('fidelity').$type<OfferFidelity>().notNull().default('itinerary'),
+    /** The airline's own fare label, e.g. "Saver Award". */
+    fareLabel: text('fare_label'),
 
     providerLastSeen: timestamp('provider_last_seen', { withTimezone: true }),
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
@@ -245,8 +276,9 @@ export const cashBaselines = pgTable(
 // ── Detected opportunities ───────────────────────────────────────────────────
 
 /**
- * An observed transition for an offer, scored at detection time. This is the
- * unit that notification, the dashboard, and future agents all consume.
+ * An observed transition for an offer. This is the unit that notification, the
+ * dashboard, and future agents all consume, and in the MVP every row of it is
+ * worth telling someone about — detecting the change *is* the filter.
  */
 export const offerChanges = pgTable(
   'offer_changes',
@@ -271,7 +303,7 @@ export const offerChanges = pgTable(
     previousSeats: integer('previous_seats'),
     newSeats: integer('new_seats'),
 
-    /** 0..100, null when recorded for history but not worth scoring. */
+    /** 0..100. Always null today; reserved for ranking. */
     score: integer('score'),
     scoreFactors: jsonb('score_factors').$type<ScoreFactor[]>(),
 
