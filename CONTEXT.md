@@ -24,14 +24,13 @@ test` reports 168 passing and 61 *skipped*: everything touching the database is 
 `npm run test:db` to exercise the rest. **Neither airline provider works yet**, so the system
 currently runs on generated sample data labelled `fixture` everywhere it appears.
 
-`git status` shows ~50 uncommitted files: everything from the most recent session (detection,
-notification, agent, scheduler, run API) is unstaged. The last commit is `6ed5be0`. Commit before
-doing anything else, or the handoff loses the work.
+All of it is committed as of `db34e9a`, which is where a fresh session should start reading.
 
 ## What a live probe established about the airlines
 
-These cost real time to discover and are the main reason the providers are unfinished. Both came
-from `npm --workspace server run probe -- united SFO HND 2026-10-15`.
+These cost real time to discover and are the main reason the providers are unfinished. The first two
+came from `npm --workspace server run probe -- united SFO HND 2026-10-15`; the third from trying to
+run that same browser inside the container.
 
 **United rejects headless browsers.** The connection is reset with `ERR_HTTP2_PROTOCOL_ERROR` before
 any page loads. A headed browser gets a clean 200 from the identical request. Host `curl` fails the
@@ -101,16 +100,15 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
 
 ## Next steps
 
-1. **Commit the working tree.** Roughly one session of unstaged work.
-2. **Make United work.** Drive its form rather than constructing a URL — mirror
+1. **Make United work.** Drive its form rather than constructing a URL — mirror
    `american/provider.ts#submitSearch`. Iterate with `probe`, which runs the provider itself so a
    passing probe means the agent's own code path works. Selectors are the fragile part; write them
    as candidate lists as American does.
-3. **Validate the parsers against a real payload.** `parseUnitedCalendar`, `parseUnited`,
+2. **Validate the parsers against a real payload.** `parseUnitedCalendar`, `parseUnited`,
    `parseAmericanCalendar` and `parseAmerican` are structural guesses. Probe output lands in
    `server/probe-output/` (gitignored — it can contain session identifiers).
-4. **Then American**, which additionally faces Akamai and may need a visible browser.
-5. **Dashboard tab in Sarif**, as a thin client of the existing API. No new backend work needed.
+3. **Then American**, which additionally faces Akamai and may need a visible browser.
+4. **Dashboard tab in Sarif**, as a thin client of the existing API. No new backend work needed.
 
 ## Open questions
 
