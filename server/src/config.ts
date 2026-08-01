@@ -7,44 +7,134 @@ import { z } from 'zod';
  */
 const SEATS_DAILY_LIMIT = 1000;
 
-const schema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error']).default('info'),
-  SERVER_PORT: z.coerce.number().int().positive().default(3002),
+/**
+ * A blank entry in a .env file produces an empty string, not an absent key, so
+ * every optional setting has to read "" as "not configured". Without this,
+ * copying .env.example and leaving optional keys blank fails validation.
+ */
+function blank<T extends z.ZodTypeAny>(inner: T) {
+  return z.preprocess((value) => {
+    if (typeof value === 'string' && value.trim() === '') return undefined;
+    return value;
+  }, inner);
+}
 
-  DATABASE_URL: z.string().min(1),
+const optionalText = blank(z.string().min(1).optional());
 
-  SEATS_API_KEY: z.string().min(1),
-  SEATS_DAILY_BUDGET: z.coerce.number().int().positive().max(SEATS_DAILY_LIMIT).default(700),
+/**
+ * Only DATABASE_URL is mandatory. Everything else degrades to a disabled
+ * capability with a warning, because a container under `restart: unless-stopped`
+ * that exits on missing configuration crash-loops instead of telling anyone
+ * what is wrong. Booting lets /health answer and the API stay reachable while
+ * credentials are still being set up.
+ */
+const schema = z
+  .object({
+    NODE_ENV: blank(z.enum(['development', 'production', 'test']).default('development')),
+    LOG_LEVEL: blank(z.enum(['trace', 'debug', 'info', 'warn', 'error']).default('info')),
+    SERVER_PORT: blank(z.coerce.number().int().positive().default(3002)),
 
-  // Base URL of the Sarif server, used for cash-fare baselines.
-  APP_BASE_URL: z.string().url().default('http://app:3001'),
+    DATABASE_URL: z.string().min(1, 'required — the server cannot run without a database'),
 
-  // Optional: absent means summaries fall back to the deterministic template.
-  ANTHROPIC_API_KEY: z.string().min(1).optional(),
-  ANTHROPIC_MODEL: z.string().min(1).default('claude-sonnet-4-5'),
+    // One possible award data source among several, not the foundation. Absent
+    // means the Seats.aero provider is not registered; other sources still run.
+    SEATS_API_KEY: optionalText,
+    SEATS_DAILY_BUDGET: blank(
+      z.coerce.number().int().positive().max(SEATS_DAILY_LIMIT).default(700),
+    ),
 
-  SMTP_HOST: z.string().min(1),
-  SMTP_PORT: z.coerce.number().int().positive().default(587),
-  SMTP_USER: z.string().min(1),
-  SMTP_PASS: z.string().min(1),
-  MAIL_FROM: z.string().min(1),
-  MAIL_TO: z.string().min(1),
-});
+    // Generated sample availability, so the pipeline is exercisable before any
+    // real source is configured. `auto` uses it only while none is.
+    FIXTURE_PROVIDER: blank(z.enum(['auto', 'on', 'off']).default('auto')),
+    FIXTURE_SEED: blank(z.coerce.number().int().nonnegative().default(0)),
+
+    // Base URL of the Sarif server, used for cash-fare baselines.
+    APP_BASE_URL: blank(z.string().url().default('http://app:3001')),
+
+    // Absent means summaries fall back to the deterministic template.
+    ANTHROPIC_API_KEY: optionalText,
+    ANTHROPIC_MODEL: blank(z.string().min(1).default('claude-sonnet-4-5')),
+
+    // Absent means the email channel is not registered. Opportunities are still
+    // detected, scored, and stored; they are just not delivered by mail.
+    SMTP_HOST: optionalText,
+    SMTP_PORT: blank(z.coerce.number().int().positive().default(587)),
+    SMTP_USER: optionalText,
+    SMTP_PASS: optionalText,
+    MAIL_FROM: optionalText,
+    MAIL_TO: optionalText,
+  })
+  .superRefine((config, ctx) => {
+    // Email is all-or-nothing: a half-filled mail block is a mistake, not a
+    // deliberate choice, and silently disabling it would hide the typo.
+    const mailFields = ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM', 'MAIL_TO'] as const;
+    const provided = mailFields.filter((field) => config[field] !== undefined);
+    if (provided.length === 0 || provided.length === mailFields.length) return;
+
+    for (const field of mailFields) {
+      if (config[field] === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [field],
+          message: 'required once any other email setting is provided',
+        });
+      }
+    }
+  });
 
 export type Config = z.infer<typeof schema>;
 
+/** What the server can actually do with the configuration it was given. */
+export interface Capabilities {
+  /**
+   * Whether any award data source is registered. Deliberately not derived from
+   * a particular vendor's credential: the platform searches if it has *a*
+   * provider, whichever one that is.
+   */
+  awardSearch: boolean;
+  /** Natural-language summaries; falls back to a deterministic template. */
+  llmSummaries: boolean;
+  /** Email delivery of surfaced opportunities. */
+  email: boolean;
+}
+
+export function capabilitiesOf(
+  config: Config,
+  sources: { awardSearch: boolean } = { awardSearch: false },
+): Capabilities {
+  return {
+    awardSearch: sources.awardSearch,
+    llmSummaries: config.ANTHROPIC_API_KEY !== undefined,
+    email: config.SMTP_HOST !== undefined,
+  };
+}
+
+/** Human-readable reasons for each disabled capability, for startup logging. */
+export function disabledCapabilityWarnings(capabilities: Capabilities): string[] {
+  const warnings: string[] = [];
+  if (!capabilities.awardSearch) {
+    warnings.push('no award search provider registered — no searches will run');
+  }
+  if (!capabilities.email) {
+    warnings.push('SMTP not configured — opportunities will be stored but not emailed');
+  }
+  if (!capabilities.llmSummaries) {
+    warnings.push('ANTHROPIC_API_KEY not set — using deterministic template summaries');
+  }
+  return warnings;
+}
+
 /**
- * Parses and validates configuration. Throws with every problem listed at once
- * rather than failing on the first, so a misconfigured deploy is one fix away.
+ * Parses and validates configuration, reporting every problem at once rather
+ * than failing on the first, so a misconfigured deploy is one fix away.
  */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const result = schema.safeParse(env);
   if (!result.success) {
     const problems = result.error.issues
       .map((issue) => `  ${issue.path.join('.') || '(root)'}: ${issue.message}`)
       .join('\n');
-    throw new Error(`Invalid agent configuration:\n${problems}`);
+    throw new Error(`Invalid server configuration:\n${problems}`);
   }
   return result.data;
 }

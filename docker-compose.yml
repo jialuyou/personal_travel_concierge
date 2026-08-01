@@ -6,6 +6,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ptc}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-ptc}
+    # Loopback only. Published so integration tests and psql can reach the
+    # database from the host; nothing outside this machine can connect.
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - ptc_db:/var/lib/postgresql/data
     healthcheck:

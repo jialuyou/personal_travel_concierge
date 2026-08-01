@@ -1,30 +1,41 @@
 import 'dotenv/config';
-import express from 'express';
-import { sql } from 'drizzle-orm';
-import { loadConfig } from './config.js';
+import { capabilitiesOf, disabledCapabilityWarnings, loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { createDatabase } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
+import { MemoryRepository } from './core/memory/repository.js';
+import { seedLocalUser } from './core/memory/seed.js';
+import { singleUserResolver } from './api/context.js';
+import { buildProviderRegistry } from './core/search/providers/index.js';
+import { createApp } from './app.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger(config.LOG_LEVEL, config.NODE_ENV !== 'production');
 
+  const providers = buildProviderRegistry(config, log);
+  log.info({ providers: providers.list().map((provider) => provider.id) }, 'search providers ready');
+
+  const capabilities = capabilitiesOf(config, { awardSearch: providers.canSearch });
+  for (const warning of disabledCapabilityWarnings(capabilities)) {
+    log.warn(warning);
+  }
+
   const handle = createDatabase(config.DATABASE_URL);
   await runMigrations(handle.db);
   log.info('database ready');
 
-  const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  const memory = new MemoryRepository(handle.db);
+  const owner = await seedLocalUser(memory);
+  log.info({ userId: owner.id }, 'local owner ready');
 
-  app.get('/health', (_req, res) => {
-    void handle.db
-      .execute(sql`select 1`)
-      .then(() => res.json({ ok: true }))
-      .catch((error: unknown) => {
-        log.error({ error }, 'health check failed');
-        res.status(503).json({ ok: false });
-      });
+  const app = createApp({
+    db: handle.db,
+    memory,
+    capabilities,
+    providers,
+    resolveUser: singleUserResolver(owner.id),
+    log,
   });
 
   const server = app.listen(config.SERVER_PORT, () => {
