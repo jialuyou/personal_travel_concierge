@@ -65,6 +65,12 @@ const HOME = 'https://www.united.com/en/us';
 const RESULTS_TIMEOUT_MS = 60_000;
 
 /**
+ * Proof that the results grid rendered. Written for screen readers, so it
+ * outlives the hashed class names beside it.
+ */
+const RESULTS_MARKER = 'text=/Departing at /';
+
+/**
  * How long to give the booking widget to render before calling it absent.
  *
  * Generous compared with the per-control timeout because it is doing different
@@ -442,13 +448,22 @@ export class UnitedProvider extends BrowserAwardProvider {
         award: false,
       });
 
-      // The grid renders after the navigation settles, so wait for the shape of
-      // a result rather than a fixed pause.
-      await page
-        .locator('text=/Departing at /')
+      // Wait for the shape of a result rather than a fixed pause, and treat its
+      // absence as a failure rather than as an empty market. The two are not
+      // the same: a date with no flights and a page that never rendered look
+      // identical downstream, and only the first is news. Throwing also earns a
+      // snapshot from the session, which is the only way this gets diagnosed
+      // once it is running unattended.
+      const rendered = await page
+        .locator(RESULTS_MARKER)
         .first()
         .waitFor({ state: 'attached', timeout: RESULTS_TIMEOUT_MS })
-        .catch(() => undefined);
+        .then(() => true)
+        .catch(() => false);
+
+      if (!rendered) {
+        throw new Error('cash results never rendered; no fares could be read for this date');
+      }
 
       return parseUnitedCashPage(await page.content());
     });
@@ -539,6 +554,10 @@ export class UnitedProvider extends BrowserAwardProvider {
     });
 
     await this.#selectCabin(form, cabins);
+    // Cash searches need this as much as award ones do. It is tempting to read
+    // "Choose your program" as an award concept and skip it when buying with
+    // money; doing so leaves it on its placeholder, and United then answers the
+    // submit by doing nothing at all, on the booking form, with no error.
     await this.#selectProgram(form);
     if (when.flexible) {
       await this.#selectMonth(form, when.month);
