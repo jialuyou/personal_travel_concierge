@@ -34,3 +34,18 @@ export function profileDirFor(directory: string, airline: string): string {
   }
   return join(directory, `${airline}-profile`);
 }
+
+/**
+ * Where a failed run leaves its screenshot and DOM.
+ *
+ * Under the same gitignored directory as the session, for one reason worth
+ * stating: a snapshot of a signed-in page contains the account's name, its
+ * balance, and often a token in the markup. It is closer to the session file
+ * than to a log, and is stored accordingly.
+ */
+export function snapshotDirFor(directory: string, airline: string): string {
+  if (!SAFE_NAME.test(airline)) {
+    throw new Error(`unusable airline name for a snapshot directory: ${airline}`);
+  }
+  return join(directory, `${airline}-snapshots`);
+}

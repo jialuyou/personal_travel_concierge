@@ -63,6 +63,9 @@ export function expandSearchJob(
       programs: job.programs,
       startDate: range.start,
       endDate: range.end,
+      // Carried so a provider can decline to spend its detail budget on fares
+      // this job would discard on arrival. It does not narrow what is searched.
+      saverOnly: job.saverOnly,
     }),
   );
 

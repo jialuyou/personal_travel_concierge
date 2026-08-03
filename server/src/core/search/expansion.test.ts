@@ -39,8 +39,18 @@ describe('expandSearchJob', () => {
         programs: ['united'],
         startDate: '2026-10-01',
         endDate: '2026-10-07',
+        saverOnly: false,
       },
     ]);
+  });
+
+  /**
+   * Passed through rather than acted on here: expansion decides what to search,
+   * and this only tells a provider which dates are worth a second request.
+   */
+  it('carries the job’s saver-only setting into every query', () => {
+    const { queries } = expandSearchJob(job({ saverOnly: true }), { now: NOW });
+    expect(queries.map((query) => query.saverOnly)).toEqual([true]);
   });
 
   it('collapses a month into a single query rather than one per day', () => {

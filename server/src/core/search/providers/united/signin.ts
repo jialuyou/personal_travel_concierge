@@ -19,21 +19,33 @@ import type { Logger } from '../../../../logger.js';
 import { clickFirst, findFirst } from '../browser/form.js';
 
 /**
- * The sign-in prompt United raises over award results, read off the live page.
+ * The identifier field, when United asks for one at all.
  *
- * This is the authoritative signed-out signal, and it is the one that matters:
- * the results grid renders as empty skeletons behind it and no availability
- * request is ever made. A search in this state is not a search.
- *
- * United has no sign-in *page* — `/en/us/account/login` returns "Page not
- * found" — so there is nothing to navigate to and inspect. There is only this
- * modal, and the header button that raises it.
+ * `#MPIDEmailField` is kept at the front as the older layout's id, but it is no
+ * longer what a signed-out visitor meets: the drawer read off the live page has
+ * no identifier field whatsoever, only a password (see PASSWORD_FIELD). The
+ * remaining entries are what an unrecognised browser would be expected to show,
+ * and are deliberately generic, since the drawer generates a fresh UUID for the
+ * id of every field it renders and none of them can be named directly.
  */
 const SIGN_IN_PROMPT = [
   '#MPIDEmailField',
   'input[name="MileagePlusLogin.MPIDEmailField"]',
-  'input[autocomplete="username"]',
+  'input[autocomplete*="username"]',
+  '.atm-c-drawer__window input[type="text"]',
 ];
+
+/** The drawer the header control raises. */
+const SIGN_IN_DRAWER = '.atm-c-drawer__window';
+
+/**
+ * How long to wait for an identifier field before concluding there is not one.
+ *
+ * Short on purpose. It is absent in the common case, so this is paid on every
+ * sign-in, and the password field that follows is already on screen by the time
+ * it is asked for.
+ */
+const USERNAME_TIMEOUT_MS = 4_000;
 
 /** The header control that raises the same modal from any page. */
 const SIGN_IN_BUTTON = ['#loginButton', 'button[aria-label="Sign in" i]'];
@@ -69,11 +81,16 @@ const USERNAME_FIELD = SIGN_IN_PROMPT;
  */
 const CONTINUE_BUTTON = ['button:has-text("Continue")'];
 
+/**
+ * Read off the live drawer: `id="password"`, `name="password"`,
+ * `autocomplete="section-credentials current-password"`. Unusually for this
+ * site the id is stable rather than a generated UUID, so it leads.
+ */
 const PASSWORD_FIELD = [
+  '#password',
+  'input[name="password"]',
+  'input[autocomplete*="current-password"]',
   'input[type="password"]',
-  '#Password',
-  'input[name*="Password"]',
-  'input[autocomplete="current-password"]',
 ];
 
 const SUBMIT_BUTTON = [
@@ -145,18 +162,31 @@ export async function signIn(
 ): Promise<void> {
   log.info('signing in to united.com');
 
-  // The prompt is usually already on screen, since this is called when a search
-  // has just hit it. Only when it is not does the header button raise it.
-  if ((await findFirst(page, USERNAME_FIELD, { timeoutMs: 3_000 })) === null) {
+  // Raise the drawer, unless a search has already run into it.
+  if ((await findFirst(page, [SIGN_IN_DRAWER], { timeoutMs: 2_000 })) === null) {
     const button = await findFirst(page, SIGN_IN_BUTTON, { timeoutMs: SETTLE_MS });
     if (button === null) throw new SignInRequiredError('no sign-in control on united.com');
     await button.click();
   }
 
-  await type(page, USERNAME_FIELD, credentials.username, 15_000);
-  await clickFirst(page, CONTINUE_BUTTON, { log });
+  // The identifier step is conditional, which is the part that took a failure
+  // to learn: this used to type the username unconditionally and die on a field
+  // that United had stopped rendering. A browser it recognises — the `Device`
+  // cookie from "remember me", which outlives the session by about a year — is
+  // shown a drawer with the account already chosen and only a password asked
+  // for, alongside a "Switch accounts" button for when it has guessed wrong.
+  //
+  // Which account that is goes unverified, because the drawer names it in prose
+  // rather than in a field. For a single-account deployment signing in as
+  // "whoever this browser belongs to" is the intent; sharing the profile
+  // between MileagePlus accounts would need the switch button driven instead.
+  if ((await findFirst(page, USERNAME_FIELD, { timeoutMs: USERNAME_TIMEOUT_MS })) === null) {
+    log.info('united.com recognised the browser and asked only for a password');
+  } else {
+    await type(page, USERNAME_FIELD, credentials.username, 15_000);
+    await clickFirst(page, CONTINUE_BUTTON, { log });
+  }
 
-  // Only now does the password field exist.
   await type(page, PASSWORD_FIELD, credentials.password, 15_000);
   await clickFirst(page, SUBMIT_BUTTON, { log });
 

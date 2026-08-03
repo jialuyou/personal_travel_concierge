@@ -325,6 +325,20 @@ export class UnitedProvider extends BrowserAwardProvider {
    * This replaces a fixed seven-day span whose width was a guess borrowed from
    * American, and it is roughly four times the coverage per page load.
    */
+  /**
+   * Signs in before the first search rather than in reaction to one.
+   *
+   * United shows a signed-out visitor a different booking form, not a refusal:
+   * the programme menu the search cannot submit without is simply not there.
+   * Discovering that from inside the form is how a dead session came to be
+   * reported as "programme select not found" — a missing control, blamed two
+   * steps downstream of the reason it was missing.
+   */
+  protected override async prepare(page: Page): Promise<void> {
+    await page.goto(HOME, { waitUntil: 'domcontentloaded' });
+    await assertSignedIn(page, this.#credentials, this.log);
+  }
+
   protected override windows(query: AwardSearchQuery): RouteWindow[] {
     return monthWindowsOf(query);
   }
@@ -393,13 +407,18 @@ export class UnitedProvider extends BrowserAwardProvider {
    * search panel, and a field filled beforehand is a field cleared. The date
    * goes last because committing an airport suggestion can move focus.
    *
-   * The sign-in check comes *after* submitting rather than before, which is the
-   * opposite of the obvious order. United's home page shows no sign-in prompt
-   * to a session it is about to refuse — the account area sits on "Loading..."
-   * indefinitely — and the demand only appears as a modal over the results,
-   * where the flight grid renders as empty skeletons behind it. Checking early
-   * returned a confident "signed in" and then timed out waiting for results
-   * that were never going to come.
+   * Sign-in is checked twice, and the first check is the one that took a
+   * failure to learn. It used to happen only after submitting, because an
+   * earlier detector read a half-loaded header as signed in and the demand was
+   * visible only as a modal over the results. That detector now waits for the
+   * header to *name* an account, so a slow page reads as signed out and an
+   * early check is safe — which matters, because the form itself is not the
+   * same form when signed out. The programme menu is simply absent, and the
+   * run died on it with "programme select not found", blaming a control for a
+   * session problem two steps upstream.
+   *
+   * The check after submitting stays. A session can be good enough for the home
+   * page and refused at the results, and that case still arrives as a modal.
    */
   async #submitSearch(
     page: Page,

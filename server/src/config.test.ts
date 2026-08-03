@@ -67,6 +67,34 @@ describe('loadConfig', () => {
     ).toThrow(/SEATS_DAILY_BUDGET/);
   });
 
+  /**
+   * A schedule is written in some zone whether anyone says so or not, and the
+   * two plausible answers — the laptop's and the container's — are eight hours
+   * apart. Naming it is allowed to fail; guessing it wrong is silent.
+   */
+  describe('schedule timezone', () => {
+    it('accepts an IANA zone name', () => {
+      expect(loadConfig({ ...valid, SCHEDULE_TIMEZONE: 'America/Los_Angeles' })).toMatchObject({
+        SCHEDULE_TIMEZONE: 'America/Los_Angeles',
+      });
+    });
+
+    it('falls back to the machine’s own zone when unset', () => {
+      expect(loadConfig(valid).SCHEDULE_TIMEZONE).toBeUndefined();
+    });
+
+    /**
+     * The whole point of validating it. "America/San_Francisco" is a reasonable
+     * guess at a zone name and is not one, and an unchecked typo runs the
+     * monitor at some other hour of the day with nothing to point at.
+     */
+    it('rejects a name no time zone answers to', () => {
+      expect(() => loadConfig({ ...valid, SCHEDULE_TIMEZONE: 'America/San_Francisco' })).toThrow(
+        /SCHEDULE_TIMEZONE/,
+      );
+    });
+  });
+
   it('requires a database, which has no degraded mode', () => {
     expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
   });

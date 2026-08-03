@@ -29,6 +29,13 @@ export interface SchedulerOptions {
   maxJitterMs?: number;
   /** How often to notice that jobs were added, removed or rescheduled. */
   reconcileMs?: number;
+  /**
+   * The zone cron expressions are read in. Undefined means the machine's own,
+   * which is worth naming rather than accepting: "every two hours from 8am"
+   * means waking hours on a laptop in California and the small hours in a UTC
+   * container, and the expression looks equally correct in both.
+   */
+  timezone?: string | undefined;
 }
 
 export interface RunHooks {
@@ -50,6 +57,7 @@ export class Scheduler {
   readonly #runJob: SchedulerOptions['runJob'];
   readonly #maxJitterMs: number;
   readonly #reconcileMs: number;
+  readonly #timezone: string | undefined;
 
   readonly #entries = new Map<string, Entry>();
   readonly #inFlight = new Set<string>();
@@ -61,6 +69,7 @@ export class Scheduler {
     this.#runJob = options.runJob;
     this.#maxJitterMs = options.maxJitterMs ?? DEFAULT_JITTER_MS;
     this.#reconcileMs = options.reconcileMs ?? DEFAULT_RECONCILE_MS;
+    this.#timezone = options.timezone;
   }
 
   async start(): Promise<void> {
@@ -94,12 +103,25 @@ export class Scheduler {
         continue;
       }
 
-      const task = cron.schedule(job.schedule, () => {
-        void this.#fire(job.userId, job.id);
-      });
+      const task = cron.schedule(
+        job.schedule,
+        () => {
+          void this.#fire(job.userId, job.id);
+        },
+        this.#timezone === undefined ? undefined : { timezone: this.#timezone },
+      );
 
       this.#entries.set(job.id, { task, schedule: job.schedule, userId: job.userId });
-      this.#log.info({ jobId: job.id, schedule: job.schedule }, 'job scheduled');
+      this.#log.info(
+        {
+          jobId: job.id,
+          schedule: job.schedule,
+          // Logged even when it is the machine's own, so a run at an unexpected
+          // hour can be explained from the startup log alone.
+          timezone: this.#timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        },
+        'job scheduled',
+      );
     }
   }
 

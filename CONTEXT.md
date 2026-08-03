@@ -15,14 +15,27 @@ Bootstrapped from [Sarif](https://github.com/jcdentonintheflesh/sarif) (MIT), tr
 The relationship inverted during development: `server/` is now the platform and Sarif is a client of
 it. Sarif's own code is deliberately left close to upstream so its improvements can still be merged.
 
-## State: works, except the airlines
+## State: the monitor runs on a schedule
 
-The pipeline runs end to end — expansion, search, change detection, digest, email, scheduling — and
-is verified by real runs through the HTTP API plus 234 tests. Note that `npm --workspace server run
-test` reports 173 passing and 61 *skipped*: everything touching the database is skipped unless
+**The MVP is live and has emailed a real opportunity.** A scheduled job watches SFO→PEK in business
+for October 2026, every two hours from 8:10am to 12:10am Pacific, and a run has gone the whole way
+through by itself: signed in, swept the month, drilled into the one marked-down date, detected the
+change, filtered it, and sent
+
+> SFO–PEK Business from 100,000 miles — Thu, 1 Oct 2026 · 100,000 miles · +$5.60 · 1 seat ·
+> nonstop · UA · Saver
+
+against a month otherwise priced 448,500 and up. Of 40 changes that run, one passed the nonstop and
+Saver filters, which is the system doing its job rather than being quiet.
+
+It runs on the **host**, not in Docker — `npm run monitor` — for the Apple Silicon reason below, so
+the laptop has to be awake and a Chromium window opens every couple of hours. See "Running the
+monitor" below for what that setup involved, most of which was not obvious.
+
+The pipeline is verified by real runs through the HTTP API plus the test suite. Note that
+`npm --workspace server run test` reports most of its database tests as *skipped* unless
 `TEST_DATABASE_URL` is set, so a green run on its own says less than it appears to. Use
-`npm run test:db` to exercise the rest. **Neither airline provider works yet**, so the platform
-currently runs on generated sample data labelled `fixture` everywhere it appears.
+`npm run test:db` to exercise the rest.
 
 Live award data does exist, but only in Sarif. `app/` has a working Seats.aero integration and, with
 a Pro key in its Setup modal, its Award Search tab returns real availability. The platform cannot:
@@ -60,6 +73,65 @@ Three things stood between the filled form and that result, and all three were s
 controls nobody had set: **"Choose your program"**, whose placeholder makes United refuse to submit
 at all, and **"Flexible dates"**, which is what turns a seven-day strip into a priced month. The
 third was `isSignedIn`, which read a signed-in page as signed out. Each has its own entry below.
+
+## Running the monitor
+
+Everything here came from putting the working provider on a schedule, and none of it was visible
+from a probe. A probe is a person watching one search; a monitor is nobody watching many.
+
+**The server did not read `.env` on the host, and said so in a way nobody would read as a bug.** npm
+runs a workspace script with the *workspace* as its working directory, so `dotenv/config` looked in
+`server/` and found nothing. Every credential read as unset, and the server booted cheerfully on the
+fixture provider with email disabled, announcing both — indistinguishable from a `.env` that was
+filled in wrongly. `scripts/with-env.mjs` (formerly `with-test-db.mjs`) now loads the root file and
+passes it through, and takes `--var=` to name the database URL it injects, since tests want
+`TEST_DATABASE_URL` and the server itself wants `DATABASE_URL`.
+
+**Cron had no timezone, and the default is whatever machine it lands on.** `0 8-22/2 * * *` means
+waking hours on a laptop in California and the middle of the night in a UTC container, and the
+expression looks equally correct in both. `SCHEDULE_TIMEZONE` now names it, is validated against the
+zones Node knows (a typo is otherwise silent until someone notices the wrong hour), and is logged on
+every scheduled job.
+
+**United rebuilt its sign-in, and the old code typed into a field that no longer exists.** There is
+no `#MPIDEmailField` and no two-step *Continue*. The header button opens a drawer — `.atm-c-drawer__window`
+— and on a browser United recognises, that drawer asks for **a password only**, with the account
+already chosen and a "Switch accounts" button to change it. Its fields carry freshly generated UUIDs
+for ids, except `#password`, which is stable. `signIn` now treats the identifier step as conditional.
+
+**The `Device` cookie is what makes that work, and it long outlives the login.** Clicking "remember
+this browser" leaves a `Device` cookie good until **August 2027**, while `AuthCookie`, `SID` and
+`Session` are all *session* cookies that die with the browser. So a saved session cannot survive a
+restart no matter how it is stored — but a remembered device makes an automated password sign-in
+cheap and, so far, free of SMS challenges. That answers the "why does a restored `storageState` come
+back signed out" question: it was never going to persist.
+
+**Signing in inside a response capture spends the capture's budget.** The sweep waits for the
+calendar JSON with a timeout sized for a search; doing the login inside that window failed waiting
+for a calendar nobody had asked for yet. `prepare()` on the browser provider now runs once per
+search, outside the capture, and United overrides it to sign in.
+
+**A signed-out visitor gets a different form, not a refusal.** The programme menu is simply absent,
+which is why a dead session surfaced as `programme select not found` — a missing control, blamed two
+steps downstream of the reason it was missing. Signing in before touching the form fixed the symptom
+and the message.
+
+**One timeout was pricing two very different requests.** `captureJson` defaulted to 45 seconds and
+nobody overrode it, so the month calendar — one response, thirty prices, the thing the run exists to
+get — was held to the same budget as a single date's itineraries. Split into `calendarTimeoutMs`
+(120s) and `detailTimeoutMs` (45s).
+
+**Detail fetches were being spent on fares that could never qualify.** The second phase drilled into
+the four cheapest dates per cabin; in a real October that meant the one Saver date at 100,000 miles
+and three at 448,500 that a Saver-only reader discards on arrival. `datesWorthDetailing` now spends
+the budget on dates the calendar itself marks down, and `AwardSearchQuery.saverOnly` lets a provider
+skip the phase entirely on a month priced wholly at standard levels. Measured effect on a live run:
+**5 page loads to 2**.
+
+**Failure snapshots were a probe-only luxury.** The server passed no `snapshotDir`, so a scheduled
+failure left an error message with no page attached. It now writes to `<state>/united-snapshots`,
+under the gitignored session directory rather than beside the logs — a snapshot of a signed-in page
+contains the account name, the balance, and often a token in the markup.
 
 ## What a live probe established about the airlines
 
@@ -458,29 +530,38 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
 | `server/src/agents/award-search.ts` | The sequence. Thin on purpose. |
 | `server/scripts/probe.ts` | Runs a real provider headed and saves every response. The tool for finishing the airlines. |
 | `server/src/core/search/providers/browser/form.ts` | Candidate-list form filling, and the reasons each helper is not the one-liner it looks like. |
-| `server/src/core/search/providers/united/signin.ts` | Detecting and establishing a signed-in session. Detection is verified against a live page; the automated sign-in itself is not. |
+| `server/src/core/search/providers/united/signin.ts` | Detecting and establishing a signed-in session. Both halves are now verified against a live page. |
 | `server/scripts/login.ts` | Interactive sign-in capture. The route that survives two-factor prompts. |
 | `server/src/db/schema.ts` | Comments explain which columns are dormant and why. |
+| `server/src/scheduler/scheduler.ts` | When jobs run, and nothing else. Overlap guard, jitter, timezone. |
+| `scripts/with-env.mjs` | Why anything running on the host needs help finding `.env` and the database. |
+
+Running it, once `.env` has `BROWSER_PROVIDERS=united` and a signed-in profile:
+
+| Command | What it does |
+| --- | --- |
+| `npm run monitor` | The scheduler and API on the host, against the compose database. This is the monitor. |
+| `npm run notify` | Pushes a crafted offer through filters and the mailer, without touching an airline. |
+| `npm --workspace server run login -- united` | Signs in by hand when the password route hits a challenge. Stop the monitor first — a profile is locked while a browser holds it. |
+| `npm --workspace server run session -- united` | Inspects the saved profile without contacting United. |
 
 ## Next steps
 
-1. **Run the monitor for real, on a schedule.** United works; nothing is known to be blocking it.
-   The remaining unknown is what a *repeated* run looks like — how long a signed-in session lasts
-   across hours rather than minutes, whether the intermittent typeahead costs a sweep now and then,
-   and whether change detection produces sensible digests over several runs of the same route. That
-   needs elapsed time rather than another fix, and it is the fastest way to find out whether the
-   MVP does the job it was asked for: SFO→PEK, business, nonstop, Saver, three times a day.
+1. **A failed run tells nobody.** Email goes out when an award is found; a run that dies signs off
+   into the log, and the inbox looks exactly the same as a quiet market. That is the single largest
+   gap now that the thing runs unattended — a session that stops working, or a parser that United
+   breaks, buys silence rather than an alert. The run record already carries `status` and
+   `problems`, so this is a notification decision, not a detection one.
+2. **Nobody has watched it run for a full day.** The unattended questions are still open in elapsed
+   time rather than in code: whether United tolerates eight or nine form-driven searches a day from
+   one account, whether the password sign-in keeps avoiding an SMS challenge as the `Device` cookie
+   ages, and whether the intermittent typeahead costs a sweep now and then. `npm --workspace server
+   run session -- united` inspects the profile without spending a sign-in attempt.
 
-   Expect it to be quiet. Business on this route priced 448,500 to 650,000 miles, every one of them
-   `Standard`, so a Saver-only filter correctly reports nothing — which is the system working and is
+   Expect it to be quiet. Most of October priced 448,500 to 650,000 miles as `Standard`, so a
+   Saver-only filter correctly reports nothing most of the time — which is the system working and is
    also what a broken parser looks like. `saverFilterIsBlind` exists for exactly that ambiguity;
    trust it over an empty inbox.
-2. **Sessions across restarts are still the fragile part.** United's login is a session cookie, kept
-   alive by replaying it into the persistent profile. That has been shown to work, repeatedly, but
-   only within one working session — nobody has watched it survive a day, a reboot, or a container
-   restart. If searches start reporting sign-in failures on a schedule, this is the first place to
-   look, and `npm --workspace server run session -- united` answers it without spending a sign-in
-   attempt.
 3. **Validate American's parsers**, which remain structural guesses of exactly the kind United's
    calendar parser turned out to be. Assume they are wrong until a payload says otherwise: United's
    was broken in two independent ways and reported no error for either.
@@ -496,8 +577,8 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
 
 - Does headed Chromium under Xvfb work on x86, or does the container need a different approach
   (a remote browser, or running the scraper on the host) regardless?
-- Will United tolerate hourly form-driven searching, or does that trip a rate limit the one-shot
-  probe never saw?
+- Will United tolerate form-driven searching every two hours, or does that trip a rate limit the
+  one-shot probe never saw? Each run now costs 2 page loads rather than 5, which buys some room.
 - American's calendar strip is ~7 days against United's ~30. Is covering a month of dates worth 4×
   the page loads, or should American be scheduled less often?
 - Does United show *more* award space to a business-cabin search than an economy one filtered
@@ -523,9 +604,14 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
 - The flexible calendar returned 35 days for October, four of them in September. Nothing reads the
   days outside the month asked for, and clipping to the window means they are discarded rather than
   recorded. Is a sweep of consecutive months therefore repricing the same handful of days twice?
-- Why does a restored `storageState` come back signed out? `sessionStorage` is the suspect. If it is,
-  capturing and re-injecting it alongside the cookies would make the saved-session route work and
-  remove the reason to keep a password in the environment.
+- ~~Why does a restored `storageState` come back signed out?~~ **Answered:** United issues
+  `AuthCookie`, `SID` and `Session` as session cookies, which die with the browser by design. No
+  storage strategy survives that. The password stays in the environment because a sign-in per server
+  start is now the design rather than a workaround — cheap, because the year-long `Device` cookie
+  means United asks only for a password.
+- How long does a signed-in United session actually last within one running browser? The monitor
+  signs in once per server start and reuses the context, so a session that expires after an hour
+  would show up as sign-in work at the top of some runs and not others. Nothing measures it.
 
 ## Environment notes for agents without a host shell
 

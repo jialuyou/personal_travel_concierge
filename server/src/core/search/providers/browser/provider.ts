@@ -27,6 +27,7 @@ import { ProviderUnavailableError, type SearchProvider } from '../../provider.js
 import { addDays, addMonths, endOfMonth, startOfMonth } from '../../dates.js';
 import { captureJson } from './capture.js';
 import type { BrowserSession } from './session.js';
+import { isSaverFare } from '../../fares.js';
 
 /** A route and a date span an airline can price in one calendar request. */
 export interface RouteWindow {
@@ -58,6 +59,23 @@ export interface BrowserProviderOptions {
   maxPageLoadsPerRun?: number;
   /** Pause between page loads, to stay in the range of ordinary traffic. */
   delayMs?: number;
+  /**
+   * How long to wait for the calendar payload.
+   *
+   * Deliberately generous, and much longer than the itinerary budget below.
+   * This one response is a whole month of prices and the thing the run exists
+   * to get: losing it costs the month, while waiting longer for it costs only
+   * time on a schedule that runs every couple of hours. The two used to share
+   * a single default, which meant the cheap request set the price of the
+   * expensive one.
+   */
+  calendarTimeoutMs?: number;
+  /**
+   * How long to wait for one date's itineraries. Shorter on purpose — it is
+   * one date among several, the calendar price for it has already been
+   * reported, and a slow one should not eat the budget for the rest.
+   */
+  detailTimeoutMs?: number;
 }
 
 /** Splits a query into route-and-month windows, the unit a calendar answers. */
@@ -119,7 +137,11 @@ function routesOf(query: AwardSearchQuery): Array<{ origin: string; destination:
  * The cheapest dates in a sweep, one list per cabin so a rare first-class
  * price is never crowded out by cheaper economy dates.
  */
-export function cheapestDates(days: readonly AwardCalendarDay[], perCabin: number): string[] {
+export function datesWorthDetailing(
+  days: readonly AwardCalendarDay[],
+  perCabin: number,
+  { discountedOnly = false }: { discountedOnly?: boolean } = {},
+): string[] {
   const byCabin = new Map<Cabin, AwardCalendarDay[]>();
   for (const day of days) {
     const bucket = byCabin.get(day.cabin);
@@ -129,13 +151,27 @@ export function cheapestDates(days: readonly AwardCalendarDay[], perCabin: numbe
 
   const chosen = new Set<string>();
   for (const bucket of byCabin.values()) {
-    const ranked = [...bucket].sort((a, b) => a.mileageCost - b.mileageCost);
+    const discounted = bucket.filter(isDiscounted);
+
+    // Days the airline itself marks down come first, and when there are any,
+    // they are the only ones worth the budget. A real October made the case:
+    // one Saver date at 100,000 miles and the rest of the month at 448,500 and
+    // above, where detailing the "next cheapest" three meant three page loads
+    // on fares that could never clear a Saver filter.
+    const candidates = discounted.length > 0 ? discounted : discountedOnly ? [] : bucket;
+
+    const ranked = [...candidates].sort((a, b) => a.mileageCost - b.mileageCost);
     for (const day of ranked.slice(0, perCabin)) chosen.add(day.date);
-    // A date the airline itself marks as a low is always worth detailing,
-    // even if other cabins pushed it out of the cheapest slice.
-    for (const day of bucket) if (day.flaggedLowest === true) chosen.add(day.date);
   }
   return [...chosen].sort();
+}
+
+/**
+ * Whether the calendar itself says this date is priced low — either flagged as
+ * the month's cheapest, or labelled with an award level that counts as saver.
+ */
+function isDiscounted(day: AwardCalendarDay): boolean {
+  return day.flaggedLowest === true || isSaverFare(day.fareLabel);
 }
 
 /**
@@ -173,6 +209,8 @@ export abstract class BrowserAwardProvider implements SearchProvider {
   readonly #detailDates: number;
   readonly #maxLoads: number;
   readonly #delayMs: number;
+  readonly #calendarTimeoutMs: number;
+  readonly #detailTimeoutMs: number;
 
   constructor({
     session,
@@ -181,6 +219,8 @@ export abstract class BrowserAwardProvider implements SearchProvider {
     detailDatesPerWindow = 4,
     maxPageLoadsPerRun = 60,
     delayMs = 3_000,
+    calendarTimeoutMs = 120_000,
+    detailTimeoutMs = 45_000,
   }: BrowserProviderOptions) {
     this.session = session;
     this.log = log;
@@ -188,6 +228,8 @@ export abstract class BrowserAwardProvider implements SearchProvider {
     this.#detailDates = detailDatesPerWindow;
     this.#maxLoads = maxPageLoadsPerRun;
     this.#delayMs = delayMs;
+    this.#calendarTimeoutMs = calendarTimeoutMs;
+    this.#detailTimeoutMs = detailTimeoutMs;
   }
 
   /**
@@ -245,8 +287,23 @@ export abstract class BrowserAwardProvider implements SearchProvider {
     return query.programs.length === 0 || query.programs.includes(this.program);
   }
 
+  /**
+   * Anything the session needs once before searching — signing in, typically.
+   *
+   * Its own step rather than part of the first sweep, because a sweep runs
+   * inside a response capture with a timeout sized for a search: signing in
+   * there spent that budget on the login and failed waiting for a calendar
+   * nobody had asked for yet. Doing it once per search also stops each window
+   * re-checking a session that has not changed.
+   */
+  protected prepare(_page: Page): Promise<void> {
+    return Promise.resolve();
+  }
+
   async search(query: AwardSearchQuery, signal?: AbortSignal): Promise<AwardSearchResult> {
     if (!this.#appliesTo(query)) return { offers: [], callsUsed: 0 };
+
+    await this.session.withPage(async (page) => this.prepare(page));
 
     const windows = this.windows(query);
     const offers: AwardOffer[] = [];
@@ -296,7 +353,9 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       // the part worth waking someone up for.
       offers.push(...days.map((day) => this.#fromCalendar(day)));
 
-      const dates = cheapestDates(days, this.#detailDates);
+      const dates = datesWorthDetailing(days, this.#detailDates, {
+        discountedOnly: query.saverOnly === true,
+      });
       for (const date of dates) {
         if (aborted(signal) || callsUsed >= this.#maxLoads) break;
         const leg = { origin: window.origin, destination: window.destination, date };
@@ -375,6 +434,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
         page,
         matches: (response) => this.matchesCalendar(response.url()),
         trigger: () => this.openCalendar(page, window, cabins),
+        timeoutMs: this.#calendarTimeoutMs,
       });
       return this.parseCalendar(payload, window, cabins);
     });
@@ -386,6 +446,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
         page,
         matches: (response) => this.matchesDetail(response.url()),
         trigger: () => this.openDetail(page, leg, cabins),
+        timeoutMs: this.#detailTimeoutMs,
       });
       return this.parseDetail(payload, leg, cabins);
     });

@@ -21,6 +21,16 @@ function blank<T extends z.ZodTypeAny>(inner: T) {
 
 const optionalText = blank(z.string().min(1).optional());
 
+function isKnownTimeZone(value: string): boolean {
+  try {
+    // Constructing the formatter is the check: an unknown zone throws.
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Only DATABASE_URL is mandatory. Everything else degrades to a disabled
  * capability with a warning, because a container under `restart: unless-stopped`
@@ -33,6 +43,21 @@ const schema = z
     NODE_ENV: blank(z.enum(['development', 'production', 'test']).default('development')),
     LOG_LEVEL: blank(z.enum(['trace', 'debug', 'info', 'warn', 'error']).default('info')),
     SERVER_PORT: blank(z.coerce.number().int().positive().default(3002)),
+
+    // The zone a job's cron expression is written in. Blank means the machine's
+    // own, which is the trap this exists to close: the same "0 8-22/2 * * *"
+    // means business hours on a laptop in California and the middle of the
+    // night in a UTC container, and nothing about the schedule looks wrong
+    // either way. An IANA name, e.g. America/Los_Angeles, checked against the
+    // zones this machine knows: a typo is otherwise indistinguishable from
+    // correct configuration until someone notices runs at the wrong hour.
+    SCHEDULE_TIMEZONE: blank(
+      z
+        .string()
+        .min(1)
+        .refine(isKnownTimeZone, 'not a time zone this machine recognises, e.g. America/Los_Angeles')
+        .optional(),
+    ),
 
     DATABASE_URL: z.string().min(1, 'required — the server cannot run without a database'),
 

@@ -13,7 +13,7 @@ import type { SearchProvider } from '../provider.js';
 import { ProviderRegistry } from '../registry.js';
 import { AmericanProvider } from './american/provider.js';
 import { BrowserSession } from './browser/session.js';
-import { profileDirFor, sessionFileFor } from './browser/state.js';
+import { profileDirFor, sessionFileFor, snapshotDirFor } from './browser/state.js';
 import type { BrowserProviderOptions } from './browser/provider.js';
 import { FixtureSearchProvider } from './fixture.js';
 import { UnitedProvider } from './united/provider.js';
@@ -85,6 +85,11 @@ export function buildProviderRegistry(config: Config, log: Logger): ProviderRegi
       // The profile `npm run login` signed into. Cookies alone were not enough
       // to keep United signed in; the whole browser is.
       profileDir: profileDirFor(config.BROWSER_STATE_DIR, airline),
+      // Scheduled runs happen while nobody is watching, and an airline page
+      // that changed shape leaves an error message with no page attached to
+      // it. `npm run probe` captures these because someone is there to read
+      // them; a 2am failure needs them more, not less.
+      snapshotDir: snapshotDirFor(config.BROWSER_STATE_DIR, airline),
     });
     sessions.set(airline, created);
     registry.onClose(() => created.close());

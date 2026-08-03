@@ -88,6 +88,16 @@ export interface AwardSearchQuery {
   programs: string[];
   startDate: string;
   endDate: string;
+  /**
+   * That the caller will only act on discounted awards.
+   *
+   * A hint about where to spend, not a filter on what comes back: every
+   * calendar price is reported either way. It lets a provider skip the
+   * expensive second phase on a month the airline has priced entirely at
+   * standard levels, where detailing the cheapest few answers a question —
+   * "is it nonstop?" — about fares that are going to be discarded regardless.
+   */
+  saverOnly?: boolean;
 }
 
 export interface AwardSearchResult {

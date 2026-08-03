@@ -78,6 +78,7 @@ async function main(): Promise<void> {
   const scheduler = new Scheduler({
     memory,
     log,
+    timezone: config.SCHEDULE_TIMEZONE,
     runJob: (userId, searchJobId, hooks) => agent.run(userId, searchJobId, hooks),
   });
   await scheduler.start();

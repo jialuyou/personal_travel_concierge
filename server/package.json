@@ -11,6 +11,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/main.ts",
+    "serve": "tsx src/main.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "test": "vitest run",

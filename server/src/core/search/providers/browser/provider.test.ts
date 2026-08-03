@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AwardCalendarDay } from '../../model.js';
-import { cheapestDates, monthWindowsOf, windowsOf } from './provider.js';
+import { datesWorthDetailing, monthWindowsOf, windowsOf } from './provider.js';
 
 const query = {
   origins: ['SFO'],
@@ -96,7 +96,7 @@ describe('monthWindowsOf', () => {
   });
 });
 
-describe('cheapestDates', () => {
+describe('datesWorthDetailing', () => {
   const day = (date: string, mileageCost: number, cabin: 'J' | 'F'): AwardCalendarDay => ({
     origin: 'SFO',
     destination: 'PEK',
@@ -107,7 +107,7 @@ describe('cheapestDates', () => {
   });
 
   it('picks the cheapest dates to spend detail fetches on', () => {
-    const dates = cheapestDates(
+    const dates = datesWorthDetailing(
       [day('2026-10-01', 90_000, 'J'), day('2026-10-02', 70_000, 'J'), day('2026-10-03', 80_000, 'J')],
       2,
     );
@@ -115,7 +115,7 @@ describe('cheapestDates', () => {
   });
 
   it('budgets per cabin, so a rare first-class date is not crowded out by cheap business', () => {
-    const dates = cheapestDates(
+    const dates = datesWorthDetailing(
       [
         day('2026-10-01', 70_000, 'J'),
         day('2026-10-02', 71_000, 'J'),
@@ -126,18 +126,49 @@ describe('cheapestDates', () => {
     expect(dates).toContain('2026-10-09');
   });
 
-  it('always details a date the airline itself marks as a low', () => {
-    const dates = cheapestDates(
+  /**
+   * The real October this was written against: one Saver date at 100,000 miles
+   * and the rest of the month at 448,500 and up. Detailing the next-cheapest
+   * three cost three page loads to answer "is it nonstop?" about fares that a
+   * saver-only reader discards either way.
+   */
+  it('spends the budget on marked-down dates alone when there are any', () => {
+    const dates = datesWorthDetailing(
       [
-        day('2026-10-01', 70_000, 'J'),
-        { ...day('2026-10-20', 99_000, 'J'), flaggedLowest: true },
+        { ...day('2026-10-01', 100_000, 'J'), flaggedLowest: true, fareLabel: 'Saver' },
+        day('2026-10-07', 448_500, 'J'),
+        day('2026-10-13', 448_500, 'J'),
+        day('2026-10-14', 448_500, 'J'),
       ],
-      1,
+      4,
     );
-    expect(dates).toEqual(['2026-10-01', '2026-10-20']);
+    expect(dates).toEqual(['2026-10-01']);
+  });
+
+  it('recognises a saver label even without the calendar flag', () => {
+    const dates = datesWorthDetailing(
+      [
+        { ...day('2026-10-08', 120_000, 'J'), fareLabel: 'Business Saver' },
+        day('2026-10-09', 90_000, 'J'),
+      ],
+      2,
+    );
+    expect(dates).toEqual(['2026-10-08']);
+  });
+
+  /**
+   * Without a marked-down date the two readers want opposite things, so the
+   * caller says which it is: someone watching for any award still wants the
+   * cheapest few looked at, while a saver-only reader would throw all of them
+   * away and should not pay for the page loads.
+   */
+  it('falls back to the cheapest when nothing is marked down', () => {
+    const days = [day('2026-10-07', 448_500, 'J'), day('2026-10-13', 490_500, 'J')];
+    expect(datesWorthDetailing(days, 1)).toEqual(['2026-10-07']);
+    expect(datesWorthDetailing(days, 1, { discountedOnly: true })).toEqual([]);
   });
 
   it('returns nothing when the sweep found nothing', () => {
-    expect(cheapestDates([], 3)).toEqual([]);
+    expect(datesWorthDetailing([], 3)).toEqual([]);
   });
 });
