@@ -285,7 +285,8 @@ async function main(): Promise<void> {
     const message = channel.sent[0];
     if (message === undefined) {
       console.log('\nNo email was sent. The pipeline ran, so the reason is upstream of the');
-      console.log('mailer — check "surfaced" above, and the cooldown if this is a re-run.');
+      console.log('mailer — check "surfaced" above. On a re-run, an award already reported');
+      console.log('at these terms is suppressed until it improves on them.');
       process.exitCode = 1;
       return;
     }

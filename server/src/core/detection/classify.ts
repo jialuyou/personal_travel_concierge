@@ -11,7 +11,7 @@
  * one run — are all easier to pin down in a test than against a database.
  */
 
-import type { AwardOffer } from '../search/model.js';
+import type { AwardOffer, OfferFidelity } from '../search/model.js';
 
 export type ChangeKind = 'new' | 'cheaper' | 'more_seats' | 'better_cabin' | 'gone';
 
@@ -22,6 +22,8 @@ export interface KnownOffer {
   mileageCost: number;
   remainingSeats: number;
   disappearedAt: Date | null;
+  /** How much was actually known about it, which decides what a repeat means. */
+  fidelity: OfferFidelity;
 }
 
 export interface DetectedChange {
@@ -54,7 +56,14 @@ export interface ClassifyInput {
  * purely from which view saw it. Notifying on that would be indistinguishable
  * from noise.
  */
-const MILEAGE_NOISE = 1_000;
+export const MILEAGE_NOISE = 1_000;
+
+/**
+ * Below this, a date counts as all but sold out, and seats appearing on it are
+ * worth reporting. Going from four to six changes nothing anyone would act on;
+ * going from none to two does.
+ */
+export const SCARCE_SEATS = 2;
 
 export function classifyChanges(input: ClassifyInput): DetectedChange[] {
   const changes: DetectedChange[] = [];
@@ -96,14 +105,34 @@ export function classifyChanges(input: ClassifyInput): DetectedChange[] {
       newSeats: offer.remainingSeats,
     };
 
+    // Learning what an award actually is counts as news, even at an unchanged
+    // price. A calendar row knows a date and a number and nothing else, so it
+    // is recorded as connecting with a single seat — placeholders chosen to
+    // avoid flattering it, and exactly the fields a reader filters on. The
+    // itinerary that follows is the first time anyone can say whether it is
+    // nonstop.
+    //
+    // Without this the award goes quiet at the moment it becomes worth
+    // sending: October's one Saver date was swept, drilled into, and found to
+    // be a nonstop at the same 100,000 miles the calendar had already
+    // recorded — no price move, therefore no change, therefore no email about
+    // the only seat the month had. Reported as `new` because that is what it
+    // is to anyone reading nonstops: previously there was nothing they could
+    // act on. Sending it twice is not the risk it looks like — `worthReporting`
+    // measures against what was last emailed, so an award already described at
+    // this price stays quiet.
+    if (known.fidelity === 'calendar' && offer.fidelity === 'itinerary') {
+      changes.push({ ...base, kind: 'new' });
+      continue;
+    }
+
     if (known.mileageCost - offer.mileageCost > MILEAGE_NOISE) {
       changes.push({ ...base, kind: 'cheaper' });
       continue;
     }
 
-    // Only reported when space was genuinely scarce. Going from four seats to
-    // six changes nothing anyone would act on; going from zero to two does.
-    if (offer.remainingSeats > known.remainingSeats && known.remainingSeats < 2) {
+    // Only reported when space was genuinely scarce.
+    if (offer.remainingSeats > known.remainingSeats && known.remainingSeats < SCARCE_SEATS) {
       changes.push({ ...base, kind: 'more_seats' });
     }
   }

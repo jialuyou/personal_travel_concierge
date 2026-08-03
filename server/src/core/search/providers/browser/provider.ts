@@ -315,6 +315,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
     let sweeps = 0;
     let sweepFailures = 0;
     let lastFailure: unknown;
+    const problems: string[] = [];
 
     const guard = async (): Promise<void> => {
       consecutiveFailures += 1;
@@ -356,6 +357,9 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       const dates = datesWorthDetailing(days, this.#detailDates, {
         discountedOnly: query.saverOnly === true,
       });
+      // Which of them the airline itself marked down, so a lost fetch can say
+      // whether what went unread was a bargain or the least bad of a bad month.
+      const markedDown = new Set(days.filter(isDiscounted).map((day) => day.date));
       for (const date of dates) {
         if (aborted(signal) || callsUsed >= this.#maxLoads) break;
         const leg = { origin: window.origin, destination: window.destination, date };
@@ -382,6 +386,17 @@ export abstract class BrowserAwardProvider implements SearchProvider {
           }
         } catch (error: unknown) {
           this.log.warn({ provider: this.id, leg, err: error }, 'itinerary fetch failed');
+          // The calendar knows a price; only an itinerary knows whether it is
+          // nonstop. So losing this fetch on a marked-down date leaves the one
+          // question the run exists to answer unanswered, and the calendar
+          // placeholder that survives cannot satisfy a nonstop filter — the
+          // date drops out of the report indistinguishably from a date with
+          // nothing on it. Said aloud, because the run still succeeds.
+          problems.push(
+            `could not read itineraries for ${markedDown.has(date) ? 'the marked-down ' : ''}` +
+              `${leg.origin}–${leg.destination} on ${date}, so its nonstop availability is ` +
+              `unknown: ${describe(error)}`,
+          );
           await guard();
         } finally {
           callsUsed += 1;
@@ -399,7 +414,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       );
     }
 
-    return { offers, callsUsed };
+    return { offers, callsUsed, problems };
   }
 
   /**

@@ -11,6 +11,8 @@
 
 import type { AwardOffer } from '../search/model.js';
 import { isSaverFare } from '../search/fares.js';
+import { MILEAGE_NOISE, SCARCE_SEATS } from './classify.js';
+import type { NotifiedBest } from './store.js';
 
 export interface InterestFilter {
   directOnly: boolean;
@@ -24,6 +26,47 @@ export function isOfInterest(offer: AwardOffer, filter: InterestFilter): boolean
   if (filter.directOnly && !offer.direct) return false;
   if (filter.saverOnly && !isSaverFare(offer.fareLabel)) return false;
   return true;
+}
+
+/**
+ * Whether this offer says anything an earlier email did not.
+ *
+ * The question is deliberately asked against what has already been *emailed*
+ * rather than against the previous observation. Change detection compares a run
+ * to the one before it, which is the right basis for a record and the wrong one
+ * for an inbox: an award that flickers out of a sweep and back — a failed
+ * request, a calendar that omits it for one load — is honestly "new" again each
+ * time, and would be reported again each time. Measured against what was
+ * actually said, it is the same award at the same price, and stays quiet.
+ *
+ * "Already emailed" means the best terms ever sent, not the most recent ones,
+ * so a price that drops and partly recovers cannot be reported twice on the way
+ * back up.
+ *
+ * Three things count as news. A price meaningfully below the best quoted, and
+ * seats appearing on a date last reported as all but sold out, both at the
+ * thresholds `classify` uses so that "improved" means one thing throughout. And
+ * the first look at a real itinerary, because everything said so far about
+ * routing, seats and carriers was a placeholder standing in for an answer.
+ */
+export function worthReporting(offer: AwardOffer, best: NotifiedBest | undefined): boolean {
+  // Never described before, or described without stating terms this can be
+  // compared against. Reporting is the safe direction: the alternative is an
+  // award silenced forever by a row that said nothing about it.
+  if (best === undefined) return true;
+  if (best.mileage === null && best.seats === null) return true;
+
+  // Everything said so far was hedged: a calendar row knows a price and invents
+  // the rest. Confirming the award is real, and what it actually is, is worth
+  // saying once even at an unchanged price — and only once, since the email
+  // that says it makes this false from then on.
+  if (offer.fidelity === 'itinerary' && !best.detailed) return true;
+
+  if (best.mileage !== null && offer.mileageCost < best.mileage - MILEAGE_NOISE) return true;
+  if (best.seats !== null && best.seats < SCARCE_SEATS && offer.remainingSeats > best.seats) {
+    return true;
+  }
+  return false;
 }
 
 /**

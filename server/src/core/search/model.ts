@@ -106,4 +106,13 @@ export interface AwardSearchResult {
   callsUsed: number;
   /** Provider's own remaining-quota figure when it reports one. */
   quotaRemaining?: number;
+  /**
+   * Things that went wrong without the search failing.
+   *
+   * A provider that returns offers has succeeded as far as the run is
+   * concerned, and most of what it recovers from is genuinely not worth
+   * reporting. What is: a gap that could hide exactly what the run was looking
+   * for, where the result and an honestly empty market are the same silence.
+   */
+  problems?: string[];
 }

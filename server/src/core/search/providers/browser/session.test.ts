@@ -7,15 +7,76 @@
  *   BROWSER_TESTS=1 npm --workspace server run test
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createLogger } from '../../../../logger.js';
-import { BrowserSession } from './session.js';
+import { BrowserSession, releaseAbandonedLock } from './session.js';
 
 const enabled = process.env.BROWSER_TESTS !== undefined;
 const log = createLogger('silent', false);
+
+/**
+ * No browser needed: the lock is a symlink naming its holder, so an abandoned
+ * profile can be staged exactly as a killed Chromium leaves one.
+ */
+describe('releaseAbandonedLock', () => {
+  let directory = '';
+
+  beforeAll(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'ptc-lock-'));
+  });
+
+  afterEach(async () => {
+    await rm(join(directory, 'SingletonLock'), { force: true });
+  });
+
+  afterAll(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const lock = () => join(directory, 'SingletonLock');
+
+  // `lstat`, not `access`: the lock points at a process that does not exist, so
+  // anything following the link reports it missing while it is sitting there.
+  const present = async () => {
+    try {
+      await lstat(lock());
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** A pid no process can hold, which is what a killed monitor leaves behind. */
+  it('clears a lock whose process is gone', async () => {
+    await symlink(`${hostname()}-2147483640`, lock());
+    await releaseAbandonedLock(directory, log);
+    expect(await present()).toBe(false);
+  });
+
+  /**
+   * The dangerous direction. Removing a live browser's lock invites two
+   * Chromiums onto one profile, which corrupts it rather than failing.
+   */
+  it('leaves a lock whose process is still running', async () => {
+    await symlink(`${hostname()}-${process.pid}`, lock());
+    await releaseAbandonedLock(directory, log);
+    expect(await present()).toBe(true);
+  });
+
+  /** A pid means nothing on a machine that is not the one that wrote it. */
+  it('leaves a lock written by another machine', async () => {
+    await symlink('some-other-host-2147483640', lock());
+    await releaseAbandonedLock(directory, log);
+    expect(await present()).toBe(true);
+  });
+
+  it('does nothing to a profile that has no lock', async () => {
+    await expect(releaseAbandonedLock(directory, log)).resolves.toBeUndefined();
+  });
+});
 
 describe.skipIf(!enabled)('BrowserSession storage state', () => {
   let directory = '';

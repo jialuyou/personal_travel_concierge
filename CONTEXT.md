@@ -28,6 +28,16 @@ change, filtered it, and sent
 against a month otherwise priced 448,500 and up. Of 40 changes that run, one passed the nonstop and
 Saver filters, which is the system doing its job rather than being quiet.
 
+A second job now watches the return, **PEK→SFO in December 2026**, on the same cadence offset to
+:40 so the two never drive the browser at once. Its first successful run read 96 offers in 5 page
+loads and emailed nothing, correctly: December's marked-down dates are all connections.
+
+That the October award has since stopped qualifying is worth recording, because it looks like a
+regression and is not. The 100,000-mile Saver is still on the calendar, but the only **nonstop** on
+that date now prices at 490,500 as Standard — so the cheap seat is a connecting itinerary, and a
+nonstop-only reader hears nothing. One seat, gone within a day. That volatility is the argument for
+monitoring rather than a fault in it.
+
 It runs on the **host**, not in Docker — `npm run monitor` — for the Apple Silicon reason below, so
 the laptop has to be awake and a Chromium window opens every couple of hours. See "Running the
 monitor" below for what that setup involved, most of which was not obvious.
@@ -115,6 +125,29 @@ search, outside the capture, and United overrides it to sign in.
 which is why a dead session surfaced as `programme select not found` — a missing control, blamed two
 steps downstream of the reason it was missing. Signing in before touching the form fixed the symptom
 and the message.
+
+**Asking whether the sign-in drawer exists is not the same as asking whether it is open.** `findFirst`
+waits for *attached*, and United keeps a closed drawer in the document, so the check that was meant
+to skip a redundant click skipped the necessary one — then went looking for a password inside a shut
+drawer and reported `no matching field for #password`. The gate is now the credential fields
+themselves, which are rendered only once the drawer opens, and failing to raise it says so directly.
+
+**A killed monitor leaves a profile lock, and the next run hangs on it forever.** Chromium removes
+`SingletonLock` on a clean exit and cannot when the process is killed — which, for a monitor that
+lives on a laptop, is the normal way it stops. The next launch then waits on a holder that will never
+let go: the run neither succeeds nor fails, it stays `running`, and since a job will not start a
+second run while one is in flight, **that job goes silent permanently** behind a healthy-looking
+process with no failed run to point at. `releaseAbandonedLock` now clears the lock when the pid named
+in it is gone and the hostname is this machine, and leaves it alone otherwise — removing a live
+browser's lock corrupts the profile rather than failing.
+
+**`npm run test:db` used to delete everything the monitor owned.** The database tests begin by
+truncating every table, and they were handed the same connection string the monitor runs on. One test
+run took both saved jobs, the preferences behind them, and the entire record of sent email. Nothing
+warned, because an empty database is the correct starting state as far as the tests are concerned.
+`--scratch` now points them at `ptc_scratch`, created on demand; since `with-env.mjs` is the only
+thing that sets `TEST_DATABASE_URL`, separating them there separates them everywhere. **The jobs were
+recreated afterwards and have new ids** — anything quoting the old ones is stale.
 
 **One timeout was pricing two very different requests.** `captureJson` defaulted to 45 seconds and
 nobody overrode it, so the month calendar — one response, thirty prices, the thing the run exists to
@@ -424,9 +457,18 @@ is worth an email, so change detection *is* the filter. The scoring columns (`of
 `min_score`, `score_factors`) exist but nothing reads or writes them, and `min_score` defaults to 0
 so it cannot accidentally suppress anything. Ranking can arrive later without a migration.
 
-**Cooldown, not caps.** An earlier `max_notifications_per_run` was removed deliberately: a cap
-silently discards the rarest finds in a busy run. The only volume control is a per-offer cooldown
-(default 24h) that suppresses repeats of the same award. One digest per run, not one email per find.
+**Suppression is measured against the last email, not a clock.** An earlier
+`max_notifications_per_run` was removed deliberately — a cap silently discards the rarest finds in a
+busy run — and the per-offer cooldown that replaced it turned out to be the wrong instrument too. A
+cooldown lets the identical award return to the inbox once it expires, and something reliably makes
+it: change detection compares a run against the one before it, so a sweep that fails or a calendar
+that omits a date for one load records the award as withdrawn, and the next run meets it as honestly
+new. `worthReporting` instead asks whether this offer says anything the last email did not. Two
+things count: a price meaningfully below the one quoted, and seats appearing on a date last described
+as all but sold out, at the same thresholds `classify` uses. An award never described, or described
+without terms to compare, is reported — silence is the worse failure. `cooldown_hours` is now dormant
+alongside `min_score`; it is kept because "at most one mail an hour" is a real thing to want and a
+different one. One digest per run, not one email per find.
 
 **United sweeps by calendar month, and the month is measured rather than assumed.** A flexible-date
 search for October returned a `FetchAwardCalendar` carrying **35 priced days, 27 September through

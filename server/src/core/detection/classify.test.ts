@@ -27,6 +27,7 @@ function known(overrides: Partial<KnownOffer> = {}): KnownOffer {
     mileageCost: 80_000,
     remainingSeats: 2,
     disappearedAt: null,
+    fidelity: 'itinerary',
     ...overrides,
   };
 }
@@ -119,6 +120,38 @@ describe('classifyChanges', () => {
   it('treats a returning award as news again', () => {
     const changes = scenario([offer()], [known({ disappearedAt: new Date('2026-07-01') })]);
     expect(changes[0]?.kind).toBe('new');
+  });
+
+  /**
+   * The miss this exists to prevent, taken from a real October. The month's
+   * only Saver date was recorded from the calendar at 100,000 miles, where
+   * routing is unknown and stored as connecting. The drill-down then proved it
+   * a nonstop at the same 100,000 — no price move, so nothing was reported,
+   * and the one seat worth having went unmentioned.
+   */
+  it('reports an award whose routing has just been established', () => {
+    const changes = scenario(
+      [offer({ mileageCost: 100_000, fidelity: 'itinerary', direct: true })],
+      [known({ mileageCost: 100_000, fidelity: 'calendar' })],
+    );
+    expect(changes[0]?.kind).toBe('new');
+  });
+
+  it('does not repeat that once the itinerary is what is on record', () => {
+    const changes = scenario(
+      [offer({ mileageCost: 100_000, fidelity: 'itinerary' })],
+      [known({ mileageCost: 100_000, fidelity: 'itinerary' })],
+    );
+    expect(changes).toEqual([]);
+  });
+
+  /** A sweep that only saw the calendar again has learned nothing new. */
+  it('says nothing when a calendar row is seen a second time', () => {
+    const changes = scenario(
+      [offer({ mileageCost: 100_000, fidelity: 'calendar' })],
+      [known({ mileageCost: 100_000, fidelity: 'calendar' })],
+    );
+    expect(changes).toEqual([]);
   });
 
   it('records an award that has been withdrawn', () => {

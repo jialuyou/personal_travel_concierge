@@ -11,7 +11,19 @@
  * loads prior state, rather than assumed.
  */
 
-import { and, between, desc, eq, gte, inArray, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  between,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  max,
+  min,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { offerChanges, offers } from '../../db/schema.js';
 import type { AwardOffer, AwardSearchQuery, Cabin, OfferFidelity } from '../search/model.js';
@@ -30,6 +42,21 @@ export interface RecordedChange extends DetectedChange {
    * saver-level — does not need a second read of what was just written.
    */
   offer?: AwardOffer;
+}
+
+/**
+ * The most favourable terms an offer has already been emailed at. Null on
+ * either field means no email ever stated one.
+ */
+export interface NotifiedBest {
+  mileage: number | null;
+  seats: number | null;
+  /**
+   * Whether any of those emails described a real itinerary rather than a
+   * calendar row. A calendar price comes with placeholder routing and seats, so
+   * an email built from one leaves the reader's actual question open.
+   */
+  detailed: boolean;
 }
 
 /** A change with the offer it describes, ready to render. */
@@ -99,6 +126,7 @@ export class DetectionStore {
         mileageCost: offers.mileageCost,
         remainingSeats: offers.remainingSeats,
         disappearedAt: offers.disappearedAt,
+        fidelity: offers.fidelity,
       })
       .from(offers)
       .where(and(inArray(offers.provider, [...providerIds]), or(...scopes)));
@@ -155,6 +183,8 @@ export class DetectionStore {
           newMileage: change.newMileage,
           previousSeats: change.previousSeats,
           newSeats: change.newSeats,
+          // Absent for a withdrawal, where nothing was observed to have one.
+          fidelity: observed.get(change.fingerprint)?.fidelity ?? null,
           detectedAt: input.now,
         })),
       )
@@ -247,23 +277,57 @@ export class DetectionStore {
   }
 
   /**
-   * Offers already notified recently. The only volume control in the system:
-   * it suppresses repeats of the same award rather than capping how many
-   * awards a run may report, so a busy run never silently drops a find.
+   * The best each of these offers has ever been reported as, by email.
+   *
+   * The only volume control in the system: it suppresses repeats of an award
+   * already described rather than capping how many awards a run may report, so
+   * a busy run never silently drops a find.
+   *
+   * "Best ever" rather than "seen recently", which is what this used to ask.
+   * A time-based cooldown lets the identical award return to the inbox a day
+   * later, and it reliably does: a sweep that fails or a calendar that flickers
+   * records the award as withdrawn, so the next run meets it as new again. What
+   * makes a repeat worth sending is that it improved on what was last said, and
+   * that is a question about the previous email rather than about the clock.
    */
-  async recentlyNotified(userId: string, offerIds: readonly string[], since: Date): Promise<Set<string>> {
-    if (offerIds.length === 0) return new Set();
+  async notifiedBest(
+    userId: string,
+    offerIds: readonly string[],
+  ): Promise<Map<string, NotifiedBest>> {
+    if (offerIds.length === 0) return new Map();
     const rows = await this.db
-      .selectDistinct({ offerId: offerChanges.offerId })
+      .select({
+        offerId: offerChanges.offerId,
+        mileage: min(offerChanges.newMileage),
+        seats: max(offerChanges.newSeats),
+        detailed: sql<boolean>`bool_or(${offerChanges.fidelity} = 'itinerary')`,
+      })
       .from(offerChanges)
       .where(
         and(
           eq(offerChanges.userId, userId),
           inArray(offerChanges.offerId, [...offerIds]),
-          gte(offerChanges.notifiedAt, since),
+          isNotNull(offerChanges.notifiedAt),
         ),
-      );
-    return new Set(rows.map((row) => row.offerId));
+      )
+      .groupBy(offerChanges.offerId);
+
+    return new Map(
+      rows.map((row) => [
+        row.offerId,
+        // Aggregates over a nullable column, and a `gone` row carries neither.
+        // Coerced through Number because the driver returns numeric aggregates
+        // as strings.
+        {
+          mileage: row.mileage === null ? null : Number(row.mileage),
+          seats: row.seats === null ? null : Number(row.seats),
+          // Null when every notified row predates the column. Treated as
+          // detailed, so an award emailed before this existed is not emailed
+          // again on the strength of a question we cannot answer.
+          detailed: row.detailed ?? true,
+        },
+      ]),
+    );
   }
 
   async markNotified(changeIds: readonly string[], at: Date): Promise<void> {

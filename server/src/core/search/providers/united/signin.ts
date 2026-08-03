@@ -28,15 +28,15 @@ import { clickFirst, findFirst } from '../browser/form.js';
  * and are deliberately generic, since the drawer generates a fresh UUID for the
  * id of every field it renders and none of them can be named directly.
  */
+/** The drawer the header control raises. */
+const SIGN_IN_DRAWER = '.atm-c-drawer__window';
+
 const SIGN_IN_PROMPT = [
   '#MPIDEmailField',
   'input[name="MileagePlusLogin.MPIDEmailField"]',
   'input[autocomplete*="username"]',
-  '.atm-c-drawer__window input[type="text"]',
+  `${SIGN_IN_DRAWER} input[type="text"]`,
 ];
-
-/** The drawer the header control raises. */
-const SIGN_IN_DRAWER = '.atm-c-drawer__window';
 
 /**
  * How long to wait for an identifier field before concluding there is not one.
@@ -163,10 +163,24 @@ export async function signIn(
   log.info('signing in to united.com');
 
   // Raise the drawer, unless a search has already run into it.
-  if ((await findFirst(page, [SIGN_IN_DRAWER], { timeoutMs: 2_000 })) === null) {
+  //
+  // Gated on the fields rather than on the drawer that holds them. `findFirst`
+  // waits for *attached*, and United keeps a closed drawer in the document, so
+  // asking whether the drawer exists answers yes on a page where it has never
+  // been opened — which skipped the click and then went looking for a password
+  // inside a shut drawer. The fields themselves are only rendered once it
+  // opens, which makes them the honest signal.
+  const fields = [...PASSWORD_FIELD, ...USERNAME_FIELD];
+  if ((await findFirst(page, fields, { timeoutMs: 2_000 })) === null) {
     const button = await findFirst(page, SIGN_IN_BUTTON, { timeoutMs: SETTLE_MS });
     if (button === null) throw new SignInRequiredError('no sign-in control on united.com');
     await button.click();
+
+    if ((await findFirst(page, fields, { timeoutMs: SETTLE_MS })) === null) {
+      throw new SignInRequiredError(
+        'the sign-in drawer never rendered a credential field after opening it',
+      );
+    }
   }
 
   // The identifier step is conditional, which is the part that took a failure

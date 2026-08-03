@@ -15,6 +15,13 @@
       "when": 1785733501245,
       "tag": "0001_famous_shiva",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1785770268418,
+      "tag": "0002_uneven_cammi",
+      "breakpoints": true
     }
   ]
 }

@@ -128,10 +128,16 @@ export const preferences = pgTable('preferences', {
   /** Reserved for ranking; see ScoreFactor. Nothing reads it today. */
   minScore: integer('min_score').notNull().default(0),
   /**
-   * How long an offer stays quiet after being notified, so an unchanged award
-   * is not re-sent every hour. This is the only volume control: it suppresses
-   * repeats rather than capping finds, because a cap would silently discard
-   * the rarest results in a busy run.
+   * Dormant, like `minScore`. Nothing reads it.
+   *
+   * It used to be the volume control: an offer stayed quiet for this long after
+   * being emailed. A clock turned out to be the wrong measure — it lets the
+   * identical award return to the inbox a day later, and a sweep that fails or
+   * a calendar that flickers reliably produces exactly that, since the award is
+   * recorded as withdrawn and meets the next run as new. Suppression is now
+   * against what the last email actually said (`worthReporting`), which needs
+   * no duration. Kept because a future digest may well want "no more than one
+   * mail per hour", which is a real use for a cooldown and a different one.
    */
   cooldownHours: integer('cooldown_hours').notNull().default(24),
 
@@ -330,6 +336,14 @@ export const offerChanges = pgTable(
     newMileage: integer('new_mileage'),
     previousSeats: integer('previous_seats'),
     newSeats: integer('new_seats'),
+
+    /**
+     * How much was known about the offer when this change was detected, which
+     * is not always what `offers.fidelity` says now — that row is rewritten in
+     * place as the award is learned about, so it cannot answer what an earlier
+     * email actually described. Null on rows written before this was recorded.
+     */
+    fidelity: text('fidelity').$type<OfferFidelity>(),
 
     /** 0..100. Always null today; reserved for ranking. */
     score: integer('score'),

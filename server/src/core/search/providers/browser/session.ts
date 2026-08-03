@@ -8,7 +8,8 @@
  * per search.
  */
 
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   chromium,
@@ -164,6 +165,7 @@ export class BrowserSession {
   async #profileContext(directory: string): Promise<BrowserContext> {
     await mkdir(directory, { recursive: true });
     this.#log.debug({ directory }, 'opening persistent browser profile');
+    await releaseAbandonedLock(directory, this.#log);
 
     // No user-agent override here. A headed Chromium already reports a genuine
     // desktop string that agrees with the client hints it sends, and the only
@@ -367,4 +369,58 @@ export class BrowserSession {
     this.#browser = null;
     if (browser !== null) await browser.close().catch(() => undefined);
   }
+}
+
+/**
+ * Removes a profile lock left behind by a Chromium that is no longer running.
+ *
+ * The lock is how a profile directory enforces one browser at a time, and
+ * Chromium removes it on a clean exit. It does not get the chance when the
+ * process it belongs to is killed — which, for a monitor that runs on a laptop
+ * and gets stopped whenever the laptop is needed for something else, is most of
+ * the time. What follows is worse than an error: the next launch waits on a
+ * holder that will never let go, so the run neither succeeds nor fails. It sits
+ * in `running`, and because a job will not start a second run while one is in
+ * flight, that job goes quiet permanently, with a healthy-looking process and
+ * no failed run to point at.
+ *
+ * Only ever removed once the holder is known to be gone. The lock names it as
+ * `hostname-pid`, so both are checked: a live process, or a profile last opened
+ * on some other machine, is left strictly alone.
+ */
+export async function releaseAbandonedLock(directory: string, log: Logger): Promise<void> {
+  const lock = join(directory, 'SingletonLock');
+
+  let holder: string;
+  try {
+    holder = await readlink(lock);
+  } catch {
+    // No lock, or not a symlink. Either way there is nothing to reason about.
+    return;
+  }
+
+  const separator = holder.lastIndexOf('-');
+  const host = separator === -1 ? '' : holder.slice(0, separator);
+  const pid = Number(holder.slice(separator + 1));
+
+  if (host !== hostname() || !Number.isInteger(pid) || pid <= 0) {
+    log.warn({ holder }, 'leaving a profile lock this machine cannot account for');
+    return;
+  }
+
+  try {
+    // Signal 0 checks for the process without touching it. EPERM means it is
+    // alive and owned by someone else, which is still alive.
+    process.kill(pid, 0);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+  }
+
+  log.info({ pid }, 'clearing a browser profile lock left by a killed process');
+  await Promise.all(
+    ['SingletonLock', 'SingletonCookie', 'SingletonSocket'].map((name) =>
+      rm(join(directory, name), { force: true }),
+    ),
+  );
 }

@@ -21,9 +21,18 @@
  * cannot silently produce an unparseable connection string. The variable name
  * is a parameter because tests read TEST_DATABASE_URL while the server itself
  * needs DATABASE_URL.
+ *
+ * `--scratch` points the command at a separate, expendable database, created on
+ * demand. The database-backed tests begin by truncating every table, and they
+ * used to be handed the same URL the monitor runs on: one `npm run test:db`
+ * deleted the saved search jobs, the preferences behind them, and the record of
+ * every email ever sent. Nothing warned, because from the tests' point of view
+ * an empty database is the correct starting state. Since this script is the
+ * only thing that sets TEST_DATABASE_URL, keeping the two apart here keeps them
+ * apart everywhere.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,14 +58,41 @@ if (!password) {
   process.exit(1);
 }
 
-const url = `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${port}/${encodeURIComponent(database)}`;
-
 const argv = process.argv.slice(2);
-const named = argv[0]?.startsWith('--var=') ? argv[0].slice('--var='.length) : null;
-const [command, ...args] = named ? argv.slice(1) : argv;
+const flags = [];
+while (argv[0]?.startsWith('--')) flags.push(argv.shift());
+const named = flags.find((flag) => flag.startsWith('--var='))?.slice('--var='.length) ?? null;
+const scratch = flags.includes('--scratch');
+const [command, ...args] = argv;
 
 if (!command) {
-  console.error('Usage: node scripts/with-env.mjs [--var=NAME] <command> [args...]');
+  console.error('Usage: node scripts/with-env.mjs [--var=NAME] [--scratch] <command> [args...]');
+  process.exit(1);
+}
+
+const target = scratch ? `${database}_scratch` : database;
+if (scratch) ensureDatabase(target);
+
+const url = `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${port}/${encodeURIComponent(target)}`;
+
+/**
+ * Creates the database if it is not already there. `CREATE DATABASE` cannot run
+ * inside the transaction an `IF NOT EXISTS` would need, so an existing database
+ * is reported as an error and recognised rather than avoided.
+ */
+function ensureDatabase(name) {
+  const result = spawnSync(
+    'docker',
+    [
+      ...['compose', 'exec', '-T', '-e', `PGPASSWORD=${password}`, 'db'],
+      ...['psql', '-U', user, '-d', 'postgres', '-c', `create database "${name}"`],
+    ],
+    { cwd: root, encoding: 'utf8' },
+  );
+
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  if (result.status === 0 || output.includes('already exists')) return;
+  console.error(`Could not create the scratch database ${name}:\n${output.trim()}`);
   process.exit(1);
 }
 

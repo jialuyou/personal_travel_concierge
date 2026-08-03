@@ -43,12 +43,14 @@ class StubProvider implements SearchProvider {
   readonly displayName = 'Stub';
   offers: AwardOffer[] = [];
   failure: Error | null = null;
+  /** What a provider recovered from without failing the search. */
+  problems: string[] = [];
   searches = 0;
 
   search(_query: AwardSearchQuery): Promise<AwardSearchResult> {
     this.searches += 1;
     if (this.failure !== null) return Promise.reject(this.failure);
-    return Promise.resolve({ offers: this.offers, callsUsed: 1 });
+    return Promise.resolve({ offers: this.offers, callsUsed: 1, problems: this.problems });
   }
 
   estimateCalls(): number {
@@ -149,6 +151,7 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     now = new Date('2026-08-01T12:00:00Z');
     provider.offers = [];
     provider.failure = null;
+    provider.problems = [];
     provider.searches = 0;
     channel.sent.length = 0;
     channel.failNext = false;
@@ -197,13 +200,11 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     expect(channel.sent).toHaveLength(0);
   });
 
-  it('emails again when the price drops', async () => {
+  it('emails again when the price drops below what it last quoted', async () => {
     provider.offers = [offer()];
     await agent.run(userId, jobId);
     channel.sent.length = 0;
 
-    // Past the default 24-hour cooldown, so the quiet period is not what is
-    // being measured here.
     now = new Date('2026-08-03T12:00:00Z');
     provider.offers = [offer({ mileageCost: 60_000 })];
     const second = await agent.run(userId, jobId);
@@ -212,19 +213,46 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     expect(channel.sent[0]?.body).toContain('was 80,000 miles');
   });
 
-  it('holds its tongue while the same offer is inside its cooldown', async () => {
+  /**
+   * The repeat this is built to prevent, and the reason suppression is measured
+   * against the last email rather than a clock. A sweep that fails, or a
+   * calendar that omits a date for one load, records the award as withdrawn —
+   * so when it comes back the run honestly classifies it as new. Nothing about
+   * it has changed since the email that already described it.
+   */
+  it('says nothing when an award vanishes and returns unchanged', async () => {
     provider.offers = [offer()];
     await agent.run(userId, jobId);
     channel.sent.length = 0;
 
-    // A price move an hour later is real, but the offer was just reported.
-    now = new Date('2026-08-01T13:00:00Z');
-    provider.offers = [offer({ mileageCost: 60_000 })];
-    const second = await agent.run(userId, jobId);
+    now = new Date('2026-08-02T12:00:00Z');
+    provider.offers = [];
+    await agent.run(userId, jobId);
 
-    expect(second.changesDetected).toBe(1);
-    expect(second.surfaced).toBe(0);
+    now = new Date('2026-08-03T12:00:00Z');
+    provider.offers = [offer()];
+    const third = await agent.run(userId, jobId);
+
+    // Recorded as news, because against the previous run it is.
+    expect(third.changesDetected).toBe(1);
+    expect(third.surfaced).toBe(0);
     expect(channel.sent).toHaveLength(0);
+  });
+
+  it('reports it again if it returns cheaper than it was described', async () => {
+    provider.offers = [offer()];
+    await agent.run(userId, jobId);
+    channel.sent.length = 0;
+
+    now = new Date('2026-08-02T12:00:00Z');
+    provider.offers = [];
+    await agent.run(userId, jobId);
+
+    now = new Date('2026-08-03T12:00:00Z');
+    provider.offers = [offer({ mileageCost: 55_000 })];
+    const third = await agent.run(userId, jobId);
+
+    expect(third.surfaced).toBe(1);
   });
 
   it('gathers a run into one email rather than one each', async () => {
@@ -311,6 +339,59 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     });
   });
 
+  /**
+   * A provider that recovers from a gap still succeeded, so nothing about the
+   * run says otherwise unless the gap is carried up. The real one this covers:
+   * United's drill-down timing out on the single marked-down date of a month,
+   * leaving the run reporting success over the one date it was watching for.
+   */
+  it('carries a provider’s recovered gaps into the run', async () => {
+    provider.offers = [offer()];
+    provider.problems = ['could not read itineraries for SFO–PEK on 2026-10-01'];
+
+    const outcome = await agent.run(userId, jobId);
+
+    expect(outcome.problems).toEqual([
+      'united: could not read itineraries for SFO–PEK on 2026-10-01',
+    ]);
+
+    // Still a success, and the award it did find is still emailed. The gap is
+    // reported alongside the result rather than in place of it.
+    const run = await reader.get(userId, outcome.runId);
+    expect(run?.status).toBe('succeeded');
+    expect(channel.sent).toHaveLength(1);
+  });
+
+  /**
+   * The two-email contract, end to end, because no single component holds it:
+   * `classify` decides the drill-down is news, `record` remembers how much was
+   * known when each email went out, and `worthReporting` allows exactly one
+   * follow-up. Each is unit-tested; only this says they add up.
+   *
+   * A calendar row is a price with invented routing and seats. Saying so once,
+   * then saying what the award actually turned out to be, is the intent — and
+   * then never again, which is the half that is easy to lose.
+   */
+  it('confirms a calendar price once the itinerary is known, and then stops', async () => {
+    provider.offers = [offer({ mileageCost: 100_000, fidelity: 'calendar', direct: false })];
+    await agent.run(userId, jobId);
+    expect(channel.sent).toHaveLength(1);
+
+    now = new Date('2026-08-01T14:00:00Z');
+    provider.offers = [offer({ mileageCost: 100_000, fidelity: 'itinerary', direct: true })];
+    const confirmed = await agent.run(userId, jobId);
+
+    expect(confirmed.surfaced).toBe(1);
+    expect(channel.sent).toHaveLength(2);
+
+    // Same itinerary, same price: nothing left to say.
+    now = new Date('2026-08-01T16:00:00Z');
+    const again = await agent.run(userId, jobId);
+
+    expect(again.surfaced).toBe(0);
+    expect(channel.sent).toHaveLength(2);
+  });
+
   it('records a withdrawal without emailing about it', async () => {
     provider.offers = [offer()];
     await agent.run(userId, jobId);
@@ -325,7 +406,8 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     expect(channel.sent).toHaveLength(0);
   });
 
-  // A failed send must not consume the cooldown, or the find is lost for a day.
+  // A failed send must leave no trace of having reported the award, or the
+  // find is silenced by an email that never arrived.
   it('retries a find whose email failed to go out', async () => {
     provider.offers = [offer()];
     channel.failNext = true;

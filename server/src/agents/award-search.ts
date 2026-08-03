@@ -20,7 +20,7 @@ import type { Logger } from '../logger.js';
 import type { EventBus } from '../core/events/bus.js';
 import type { DetectionStore, RecordedChange } from '../core/detection/store.js';
 import { isNotifiable } from '../core/detection/classify.js';
-import { isOfInterest, saverFilterIsBlind } from '../core/detection/interest.js';
+import { isOfInterest, saverFilterIsBlind, worthReporting } from '../core/detection/interest.js';
 import type { MemoryRepository } from '../core/memory/repository.js';
 import type { ResolvedSearchJob } from '../core/memory/model.js';
 import { expandSearchJob } from '../core/search/expansion.js';
@@ -233,6 +233,7 @@ export class AwardSearchAgent {
           offers.push(...result.offers);
           callsUsed += result.callsUsed;
           searched = true;
+          for (const problem of result.problems ?? []) problems.push(`${provider.id}: ${problem}`);
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : String(error);
           this.#log.warn({ provider: provider.id, err: error }, 'provider search failed');
@@ -248,11 +249,11 @@ export class AwardSearchAgent {
    * Decides what is worth telling someone about, and says so.
    *
    * Four filters, none of them a judgement of merit. Withdrawals are recorded
-   * but never emailed; an award already reported stays quiet until its cooldown
-   * expires; and the two interest filters are the user's own stated scope —
-   * non-stop only, saver fares only — rather than a ranking deciding which
-   * finds deserve attention. Nothing is dropped for being insufficiently good,
-   * which remains deliberate.
+   * but never emailed; an award already described stays quiet unless it has
+   * since improved on what was said about it; and the two interest filters are
+   * the user's own stated scope — non-stop only, saver fares only — rather than
+   * a ranking deciding which finds deserve attention. Nothing is dropped for
+   * being insufficiently good, which remains deliberate.
    */
   async #surface(
     userId: string,
@@ -261,32 +262,33 @@ export class AwardSearchAgent {
     changes: readonly RecordedChange[],
   ): Promise<string[]> {
     const filter = { directOnly: job.directOnly, saverOnly: job.saverOnly };
-    const candidates = changes.filter(
-      (change) =>
-        isNotifiable(change.kind) &&
-        // A notifiable change always has an observed offer; the only kind
-        // without one is `gone`, which is not notifiable.
-        change.offer !== undefined &&
-        isOfInterest(change.offer, filter),
+    // Carried as a pair rather than filtered in place, so that the offer a
+    // change describes is a value the rest of this method has rather than one
+    // it has to assert. A notifiable change always has an observed offer; the
+    // only kind without one is `gone`, which is not notifiable.
+    const candidates = changes.flatMap((change) =>
+      isNotifiable(change.kind) && change.offer !== undefined && isOfInterest(change.offer, filter)
+        ? [{ change, offer: change.offer }]
+        : [],
     );
     if (candidates.length === 0) return [];
 
-    const since = new Date(this.#now().getTime() - job.cooldownHours * 3_600_000);
-    const quiet = await this.#detection.recentlyNotified(
+    const best = await this.#detection.notifiedBest(
       userId,
-      candidates.map((change) => change.offerId),
-      since,
+      candidates.map(({ change }) => change.offerId),
     );
 
-    const surfaced = candidates.filter((change) => !quiet.has(change.offerId));
+    const surfaced = candidates.filter(({ change, offer }) =>
+      worthReporting(offer, best.get(change.offerId)),
+    );
     if (surfaced.length === 0) return [];
 
     await this.#bus.publish('award.opportunities.surfaced', userId, {
       runId,
       searchJobId: job.id,
-      offerChangeIds: surfaced.map((change) => change.id),
+      offerChangeIds: surfaced.map(({ change }) => change.id),
     });
-    return surfaced.map((change) => change.id);
+    return surfaced.map(({ change }) => change.id);
   }
 
   async #openRun(userId: string, job: ResolvedSearchJob, at: Date): Promise<string> {
