@@ -688,8 +688,18 @@ export class UnitedProvider extends BrowserAwardProvider {
       );
     }
 
+    // A control that cannot be found is a failure, not a pass. It was the other
+    // way round once, and that is precisely how an obscured form submitted
+    // nothing while reading as correctly filled: the calendar floated over the
+    // programme select, `findFirst` wanted something visible, and the check
+    // that exists to catch an unset programme skipped itself.
     const program = await findFirst(form, PROGRAM_SELECT, { timeoutMs: FORM_TIMEOUT_MS });
-    if (program !== null && (await program.inputValue()) === PROGRAM_UNSET) {
+    if (program === null) {
+      throw new Error(
+        'programme select could not be read back; the form is likely obscured by the date picker',
+      );
+    }
+    if ((await program.inputValue()) === PROGRAM_UNSET) {
       throw new Error('programme select is back on its placeholder; the submit would do nothing');
     }
 
@@ -760,6 +770,7 @@ export class UnitedProvider extends BrowserAwardProvider {
     for (let attempt = 0; attempt < CALENDAR_MONTH_STEPS; attempt += 1) {
       if (await cell.isVisible().catch(() => false)) {
         await cell.click();
+        await this.#closeCalendar(page);
         this.log.debug({ date }, 'picked departure date from the calendar');
         return;
       }
@@ -771,7 +782,40 @@ export class UnitedProvider extends BrowserAwardProvider {
 
     throw new Error(`no calendar cell for ${date}; a typed date does not submit`);
   }
+
+  /**
+   * Puts the date picker away, because it does not go away on its own.
+   *
+   * Picking a date leaves the calendar open, floating above the form and over
+   * the controls beneath it — including "Choose your program". The damage is
+   * not that the click is blocked but that it is blocked *quietly*: the
+   * programme select becomes invisible, so the read-back that exists to catch a
+   * placeholder finds no control at all and passes, and the submit then does
+   * nothing on a form that looks correctly filled. What surfaces, forty-five
+   * seconds later, is a timeout waiting for a response to a search that was
+   * never made.
+   *
+   * It cost half the dates in the first cash sweep and both itinerary fetches
+   * in an award run before anyone looked at a snapshot.
+   */
+  async #closeCalendar(page: Page): Promise<void> {
+    await page.keyboard.press('Escape').catch(() => undefined);
+    await page
+      .locator(CALENDAR_PORTAL)
+      .first()
+      .waitFor({ state: 'hidden', timeout: CALENDAR_CLOSE_MS })
+      .catch(() => {
+        // Worth knowing about but not worth failing on: the read-back below is
+        // now hardened against exactly this, so a stuck calendar produces a
+        // named failure rather than a silent one.
+        this.log.warn('the date picker did not close; the form may be obscured');
+      });
+  }
 }
+
+/** The floating calendar itself, which react-day-picker marks as a month. */
+const CALENDAR_PORTAL = '[data-floating-ui-portal] .rdp-month, [data-floating-ui-portal] [class*="rdp-month"]';
+const CALENDAR_CLOSE_MS = 5_000;
 
 /** How far the calendar will be walked forward before giving up. */
 const CALENDAR_MONTH_STEPS = 13;

@@ -531,15 +531,21 @@ economy limit it ruled out nothing. Hence 14 dates × 2 routes = 28 loads per sw
 times a day rather than every two hours: the award jobs use about 115 loads a day between them, and
 the session those jobs depend on is the thing at risk if united.com decides this looks automated.
 
-**Known bad: about half the dates in a cash sweep fail on the date picker.** The first live sweep of
-SFO–PEK swept 14 dates and lost 7 of them to Playwright retrying a click that never landed —
-`<span>12</span> from <div data-floating-ui-portal>` intercepting pointer events, retried 87 times
-until it timed out. The calendar overlay is sitting over the control the next step wants. Single-date
-searches through `npm run probe -- united SFO PEK <date> --cash` succeed reliably, so this is
-something about driving the same form repeatedly within one sweep rather than about the form itself.
-Until it is fixed, a sweep covers roughly half its dates, silently: the failures are collected as run
-problems, so they are visible in the log, but nothing emails about them. Fixing it should start from
-a failure snapshot rather than from a guess about `#pickDate`.
+**The date picker stays open after you pick a date, and that was breaking searches silently.** Worth
+knowing in detail, because the symptom pointed nowhere near the cause. Picking a date leaves
+react-day-picker's calendar floating above the form, covering the controls beneath it — including
+"Choose your program". The programme select is therefore not *visible*, so `findFirst` returned null,
+so the read-back in `#assertFormSet` that exists to catch an unset programme skipped itself, so the
+submit ran against a form that looked correctly filled and did nothing at all. What surfaced 45
+seconds later was `page.waitForResponse: Timeout` — a timeout waiting for a response to a search that
+was never made — with a snapshot showing the home page and a date correctly typed into the field.
+
+It cost half the dates in the first cash sweep and both itinerary fetches in an award run. Two
+changes: `#pickDate` now presses Escape and waits for the calendar to go, and a programme control
+that cannot be read back is a failure rather than a pass. The second matters as much as the first —
+"cannot find the control" must never be a synonym for "the control is fine". Verified on the date
+that had just failed: SFO–PEK on 1 October went from a timeout to 31 itineraries, including a
+90,000-mile Saver non-stop.
 
 **One cash load prices every cabin, so watching a second one is free.** The results page carries a
 price card per cabin for every itinerary, which is why the search is submitted as economy — filtering
