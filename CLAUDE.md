@@ -16,6 +16,7 @@ covers what the system is and how to run it.
 | `npm --workspace server run login -- united` | Sign in by hand and save the session. Needs a real account, so it is the owner's to run, not yours. |
 | `npm --workspace server run session -- united` | What a launch inherits off disk. Answers "are we still signed in" without spending a sign-in attempt. |
 | `BROWSER_TESTS=1 npm test` | Adds the tests that launch Chromium. Skipped by default. |
+| `npm run notify` | Sends one digest for an invented Saver award, through the real filters and mailer. Falls back to a throwaway Ethereal mailbox when SMTP is unset. |
 
 **Run the probe on the host, never in Docker.** United resets the connection for headless Chromium,
 and headed Chromium under `xvfb-run` hangs on Apple Silicon with no output at all. This is the one

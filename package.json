@@ -20,6 +20,7 @@
     "typecheck": "npm --workspace server run typecheck",
     "test": "npm --workspace server run test",
     "test:db": "docker compose up -d --wait db && node scripts/with-test-db.mjs npm --workspace server run test",
+    "notify": "docker compose up -d --wait db && node scripts/with-test-db.mjs npm --workspace server run notify",
     "lint": "npm --workspace server run lint",
     "up": "docker compose up -d --build",
     "down": "docker compose down",

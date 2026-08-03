@@ -22,7 +22,8 @@
     "playwright-install": "playwright install chromium",
     "probe": "tsx scripts/probe.ts",
     "login": "tsx scripts/login.ts",
-    "session": "tsx scripts/session-status.ts"
+    "session": "tsx scripts/session-status.ts",
+    "notify": "tsx scripts/test-notification.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
