@@ -98,6 +98,31 @@ export const preferences = pgTable('preferences', {
   programs: text('programs').array().notNull().default([]),
   dateWindows: jsonb('date_windows').$type<DateWindow[]>().notNull().default([]),
 
+  /**
+   * Only tell me about non-stop flights.
+   *
+   * A filter on what is *reported*, not on what is searched or stored. The
+   * market data stays complete either way — a connection recorded today is what
+   * makes tomorrow's price drop visible — and this decides whether it reaches
+   * an inbox.
+   */
+  directOnly: boolean('direct_only').notNull().default(false),
+
+  /**
+   * Only tell me about awards the airline labels as saver-level.
+   *
+   * The difference between a business seat at 88,000 miles and the same seat at
+   * 240,000, which is the whole reason for watching. Matched against the
+   * airline's own fare label rather than a mileage number, so it does not need
+   * a per-route threshold maintained by hand.
+   *
+   * The risk that comes with that: an offer whose label failed to parse matches
+   * nothing, and a filter matching nothing looks exactly like a quiet market.
+   * The agent raises a run problem when this is on and no offer carried a label
+   * at all, so the failure is visible rather than silent.
+   */
+  saverOnly: boolean('saver_only').notNull().default(false),
+
   /** Defaults inherited by search jobs that do not override them. */
   defaultSchedule: text('default_schedule').notNull().default('0 * * * *'),
   /** Reserved for ranking; see ScoreFactor. Nothing reads it today. */
@@ -140,6 +165,9 @@ export const searchJobs = pgTable(
     schedule: text('schedule'),
     minScore: integer('min_score'),
     cooldownHours: integer('cooldown_hours'),
+    /** Null inherits from preferences, as the other nullable columns do. */
+    directOnly: boolean('direct_only'),
+    saverOnly: boolean('saver_only'),
 
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

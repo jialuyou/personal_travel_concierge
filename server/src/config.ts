@@ -69,6 +69,23 @@ const schema = z
         .transform((value) => value === 'true'),
     ),
 
+    // Where signed-in browser sessions are kept, one file per airline. United
+    // will not search award space for a signed-out visitor, and re-authenticating
+    // every run is both slow and conspicuous, so a session is captured once and
+    // reused until it expires.
+    //
+    // The files are credentials in everything but name: each one is a logged-in
+    // session for the account. Kept outside the repository and gitignored.
+    BROWSER_STATE_DIR: blank(z.string().min(1).default('.sessions')),
+
+    // Optional, and genuinely optional: `npm run login` captures a session by
+    // hand without them, which is the route that survives two-factor prompts and
+    // device checks. Supplying them only lets the agent re-authenticate on its
+    // own when a saved session lapses, at the cost of an airline password
+    // sitting in the environment. Both together, or neither.
+    UNITED_USERNAME: optionalText,
+    UNITED_PASSWORD: optionalText,
+
     // Base URL of the Sarif server, used for cash-fare baselines.
     APP_BASE_URL: blank(z.string().url().default('http://app:3001')),
 
@@ -100,6 +117,21 @@ const schema = z
           message: 'required once any other email setting is provided',
         });
       }
+    }
+  })
+  .superRefine((config, ctx) => {
+    // A username without a password cannot sign in, and a password without a
+    // username is a secret in the environment doing nothing. Either is a typo
+    // worth stopping for, where neither is the ordinary case.
+    const pairs = [['UNITED_USERNAME', 'UNITED_PASSWORD']] as const;
+
+    for (const [user, secret] of pairs) {
+      if ((config[user] === undefined) === (config[secret] === undefined)) continue;
+      ctx.addIssue({
+        code: 'custom',
+        path: [config[user] === undefined ? user : secret],
+        message: 'a username and password go together; supply both or neither',
+      });
     }
   });
 

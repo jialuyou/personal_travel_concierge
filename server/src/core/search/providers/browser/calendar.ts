@@ -9,7 +9,7 @@
  */
 
 import type { AwardCalendarDay, Cabin } from '../../model.js';
-import { asNumber, asRecord, asString, firstOf, toCents } from './json.js';
+import { asArray, asNumber, asRecord, asString, firstOf, toCents } from './json.js';
 
 export interface CalendarEntry {
   date: string;
@@ -18,13 +18,35 @@ export interface CalendarEntry {
   lowest?: boolean;
   /** The payload's own cabin wording, when it repeats it per entry. */
   cabinHint?: string;
+  /**
+   * The airline's own name for the award level, e.g. United's `AwardType` of
+   * "Saver" or "Standard". The difference between a business seat at 88,000
+   * miles and the same seat at 448,500, so it is worth carrying even at this
+   * fidelity — it is what a saver-only alert filters on.
+   */
+  fareLabel?: string;
 }
 
 const ISO_DATE = /^(\d{4}-\d{2}-\d{2})/;
+/** United's calendar dates the American way: `10/18/2026`. */
+const US_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/;
 
 export function toDate(value: unknown): string | undefined {
   const raw = asString(value);
-  return raw === undefined ? undefined : (ISO_DATE.exec(raw)?.[1] ?? undefined);
+  if (raw === undefined) return undefined;
+
+  const iso = ISO_DATE.exec(raw)?.[1];
+  if (iso !== undefined) return iso;
+
+  // Not a nicety. United's award calendar dates every entry as `10/18/2026`,
+  // and an ISO-only reader finds no dates, so every entry is rejected and the
+  // strip parses to nothing at all — which is indistinguishable from an
+  // airline with no award space.
+  const us = US_DATE.exec(raw);
+  if (us === null) return undefined;
+  const [, month, day, year] = us;
+  if (month === undefined || day === undefined || year === undefined) return undefined;
+  return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
 }
 
 /**
@@ -44,7 +66,16 @@ export function toMiles(value: unknown): number | undefined {
   return Number.isFinite(thousands) ? Math.round(thousands * 1000) : undefined;
 }
 
-const DATE_KEYS = ['Date', 'date', 'DepartDate', 'departureDate', 'FlightDate', 'day'];
+const DATE_KEYS = [
+  'Date',
+  'date',
+  'DateValue',
+  'dateValue',
+  'DepartDate',
+  'departureDate',
+  'FlightDate',
+  'day',
+];
 const MILES_KEYS = [
   'Miles',
   'miles',
@@ -61,8 +92,35 @@ const MILES_KEYS = [
   'points',
 ];
 const TAX_KEYS = ['Taxes', 'taxes', 'TaxAndFees', 'TotalTaxes', 'Tax', 'CashAmount', 'taxesAndFees'];
-const LOWEST_KEYS = ['IsLowest', 'isLowest', 'Lowest', 'lowest', 'IsLowestFare'];
+const LOWEST_KEYS = ['IsLowest', 'isLowest', 'Lowest', 'lowest', 'IsLowestFare', 'Cheapest'];
 const CABIN_KEYS = ['Cabin', 'cabin', 'ProductType', 'productType', 'CabinType'];
+const FARE_KEYS = ['AwardType', 'awardType', 'FareType', 'FareLabel', 'fareLabel'];
+
+/**
+ * A price list that puts miles and cash side by side, told apart by currency.
+ *
+ * United's calendar entries carry no mileage figure of their own — the number
+ * is one element of a `Prices` array, alongside the tax in dollars. Reading
+ * only top-level keys finds nothing on a payload shaped this way, and "nothing"
+ * from a price parser reads as an empty market rather than as a parser that
+ * did not understand the response.
+ */
+function nestedPrices(record: Record<string, unknown>): { miles?: number; taxes?: number } {
+  const result: { miles?: number; taxes?: number } = {};
+
+  for (const entry of asArray(firstOf(record, 'Prices', 'prices'))) {
+    const price = asRecord(entry);
+    if (price === null) continue;
+
+    const currency = asString(firstOf(price, 'Currency', 'currency'))?.toUpperCase();
+    const amount = asNumber(firstOf(price, 'Amount', 'amount'));
+    if (amount === undefined) continue;
+
+    if (currency === 'MILES' || currency === 'MILE') result.miles ??= amount;
+    else result.taxes ??= amount;
+  }
+  return result;
+}
 
 function readEntry(value: unknown): CalendarEntry | null {
   const record = asRecord(value);
@@ -71,12 +129,14 @@ function readEntry(value: unknown): CalendarEntry | null {
   const date = toDate(firstOf(record, ...DATE_KEYS));
   if (date === undefined) return null;
 
-  const miles = toMiles(firstOf(record, ...MILES_KEYS));
-  if (miles === undefined) return null;
+  const nested = nestedPrices(record);
+  const miles = toMiles(firstOf(record, ...MILES_KEYS)) ?? nested.miles;
+  if (miles === undefined || miles <= 0) return null;
 
-  const taxes = asNumber(firstOf(record, ...TAX_KEYS));
+  const taxes = asNumber(firstOf(record, ...TAX_KEYS)) ?? nested.taxes;
   const lowest = firstOf(record, ...LOWEST_KEYS);
   const cabinHint = asString(firstOf(record, ...CABIN_KEYS));
+  const fareLabel = asString(firstOf(record, ...FARE_KEYS));
 
   return {
     date,
@@ -84,6 +144,7 @@ function readEntry(value: unknown): CalendarEntry | null {
     ...(taxes === undefined ? {} : { taxes }),
     ...(lowest === undefined ? {} : { lowest: lowest === true || lowest === 'true' }),
     ...(cabinHint === undefined ? {} : { cabinHint }),
+    ...(fareLabel === undefined ? {} : { fareLabel }),
   };
 }
 
@@ -170,6 +231,9 @@ export function toCalendarDays(
       if (entry.miles < existing.mileageCost) {
         existing.mileageCost = entry.miles;
         existing.taxesCents = toCents(entry.taxes) ?? existing.taxesCents;
+        // The label belongs to the price, so it moves with it. Keeping the
+        // dearer entry's label would eventually mark a Saver price "Standard".
+        if (entry.fareLabel !== undefined) existing.fareLabel = entry.fareLabel;
       }
       if (entry.lowest === true) existing.flaggedLowest = true;
       continue;
@@ -183,6 +247,7 @@ export function toCalendarDays(
       mileageCost: entry.miles,
       taxesCents: toCents(entry.taxes) ?? 0,
       ...(entry.lowest === true ? { flaggedLowest: true } : {}),
+      ...(entry.fareLabel === undefined ? {} : { fareLabel: entry.fareLabel }),
     });
   }
 

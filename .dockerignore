@@ -11,3 +11,8 @@ node_modules
 # Captured airline payloads from `npm run probe`. Large, local, and nothing in
 # the image reads them.
 server/probe-output
+
+# Signed-in airline sessions. Baking a live session into an image would put a
+# logged-in account into every copy of it; the container gets these through a
+# mounted volume instead.
+**/.sessions

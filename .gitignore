@@ -25,3 +25,9 @@ trip-history-backup.json
 # Raw airline responses saved by `npm run probe`. Large, and they can carry
 # session identifiers from the browser that captured them.
 server/probe-output/
+
+# Signed-in browser sessions saved by `npm run login`. These are credentials:
+# the cookies in them are a logged-in airline account, and they are worth more
+# to an attacker than the password, since they are already past two-factor.
+.sessions/
+*.storagestate.json

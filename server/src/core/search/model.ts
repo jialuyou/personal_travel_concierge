@@ -35,6 +35,14 @@ export interface AwardCalendarDay {
   taxesCents: number;
   /** Set when the airline itself flags the date as a low, e.g. United's "Lowest". */
   flaggedLowest?: boolean;
+  /**
+   * The airline's own award level, e.g. United's "Saver" or "Standard".
+   *
+   * Present at this fidelity because United's calendar states it per price, and
+   * it is the single most decision-relevant thing about an award — 55,000 miles
+   * against 448,500 on the same route and date.
+   */
+  fareLabel?: string;
 }
 
 /** A single award opportunity as observed at a point in time. */

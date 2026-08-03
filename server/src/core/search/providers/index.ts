@@ -13,6 +13,7 @@ import type { SearchProvider } from '../provider.js';
 import { ProviderRegistry } from '../registry.js';
 import { AmericanProvider } from './american/provider.js';
 import { BrowserSession } from './browser/session.js';
+import { profileDirFor, sessionFileFor } from './browser/state.js';
 import type { BrowserProviderOptions } from './browser/provider.js';
 import { FixtureSearchProvider } from './fixture.js';
 import { UnitedProvider } from './united/provider.js';
@@ -20,8 +21,8 @@ import { UnitedProvider } from './united/provider.js';
 export interface ProviderFactory {
   id: string;
   displayName: string;
-  /** Returns the provider, or the reason an operator cannot use it yet. */
-  create(options: BrowserProviderOptions): SearchProvider;
+  /** Builds the provider, given a browser and whatever the config supplies. */
+  create(options: BrowserProviderOptions, config: Config): SearchProvider;
 }
 
 /**
@@ -33,7 +34,20 @@ const BROWSER_SOURCES: ProviderFactory[] = [
   {
     id: 'united',
     displayName: 'United MileagePlus',
-    create: (options) => new UnitedProvider(options),
+    create: (options, config) =>
+      new UnitedProvider({
+        ...options,
+        // Both or neither; the config refuses a half-filled pair. Absent means
+        // the provider depends on a session captured by `npm run login`.
+        ...(config.UNITED_USERNAME === undefined || config.UNITED_PASSWORD === undefined
+          ? {}
+          : {
+              credentials: {
+                username: config.UNITED_USERNAME,
+                password: config.UNITED_PASSWORD,
+              },
+            }),
+      }),
   },
   {
     id: 'american',
@@ -52,16 +66,29 @@ export function buildProviderRegistry(config: Config, log: Logger): ProviderRegi
       .filter((id) => id.length > 0),
   );
 
-  // One browser for every airline, created only if something wants it, so a
-  // deployment that has turned them all off never launches Chromium.
-  let session: BrowserSession | undefined;
-  const sessionFor = (): BrowserSession => {
-    if (session === undefined) {
-      session = new BrowserSession({ headless: config.BROWSER_HEADLESS ?? true, log });
-      const owned = session;
-      registry.onClose(() => owned.close());
-    }
-    return session;
+  // One browser per airline, created only when something wants it, so a
+  // deployment with them all off never launches Chromium.
+  //
+  // Per airline rather than shared because the signed-in session is: each
+  // carries its own cookies, and re-authenticating with one airline should not
+  // disturb another. The cost is a second Chromium when both are enabled,
+  // which is the cheaper side of the trade.
+  const sessions = new Map<string, BrowserSession>();
+  const sessionFor = (airline: string): BrowserSession => {
+    const existing = sessions.get(airline);
+    if (existing !== undefined) return existing;
+
+    const created = new BrowserSession({
+      headless: config.BROWSER_HEADLESS ?? true,
+      log: log.child({ airline }),
+      storageStatePath: sessionFileFor(config.BROWSER_STATE_DIR, airline),
+      // The profile `npm run login` signed into. Cookies alone were not enough
+      // to keep United signed in; the whole browser is.
+      profileDir: profileDirFor(config.BROWSER_STATE_DIR, airline),
+    });
+    sessions.set(airline, created);
+    registry.onClose(() => created.close());
+    return created;
   };
 
   for (const source of BROWSER_SOURCES) {
@@ -73,7 +100,7 @@ export function buildProviderRegistry(config: Config, log: Logger): ProviderRegi
       });
       continue;
     }
-    registry.register(source.create({ session: sessionFor(), log }));
+    registry.register(source.create({ session: sessionFor(source.id), log }, config));
   }
 
   registry.registerUnavailable({

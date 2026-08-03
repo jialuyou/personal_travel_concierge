@@ -34,6 +34,35 @@ export function addDays(iso: string, days: number): string {
   return toIsoDate(new Date(parseIsoDate(iso).getTime() + days * MS_PER_DAY));
 }
 
+/** Whole days from one civil date to another; negative if `to` is earlier. */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((parseIsoDate(to).getTime() - parseIsoDate(from).getTime()) / MS_PER_DAY);
+}
+
+/** First day of the month a date falls in. */
+export function startOfMonth(iso: string): string {
+  return `${iso.slice(0, 7)}-01`;
+}
+
+/** Last day of the month a date falls in, leap years included. */
+export function endOfMonth(iso: string): string {
+  const date = parseIsoDate(iso);
+  return toIsoDate(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)));
+}
+
+/**
+ * The same day-of-month `count` months later, clamped to the end of a shorter
+ * month. Only ever called with the 1st here, but clamping keeps it from
+ * quietly landing on the 3rd of March when asked for a month after 31 January.
+ */
+export function addMonths(iso: string, count: number): string {
+  const date = parseIsoDate(iso);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + count;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return toIsoDate(new Date(Date.UTC(year, month, Math.min(date.getUTCDate(), lastDay))));
+}
+
 /** Nth occurrence of a weekday in a month, e.g. the 4th Thursday of November. */
 function nthWeekdayOfMonth(year: number, month: number, weekday: number, nth: number): string {
   const first = new Date(Date.UTC(year, month, 1));

@@ -15,41 +15,69 @@
  *
  *   npm run probe -- united SFO PEK 2026-10-15
  *   npm run probe -- american SFO PEK 2026-10-21 --headless
+ *   npm run probe -- united SFO PEK 2026-10-21 --days=30
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { config as loadEnv } from 'dotenv';
 import type { Response } from 'playwright';
 import { createLogger } from '../src/logger.js';
+import { addDays } from '../src/core/search/dates.js';
 import type { AwardSearchQuery } from '../src/core/search/model.js';
 import type { SearchProvider } from '../src/core/search/provider.js';
 import { BrowserSession } from '../src/core/search/providers/browser/session.js';
+import { profileDirFor, sessionFileFor } from '../src/core/search/providers/browser/state.js';
 import type { BrowserProviderOptions } from '../src/core/search/providers/browser/provider.js';
 import { UnitedProvider } from '../src/core/search/providers/united/provider.js';
 import { AmericanProvider } from '../src/core/search/providers/american/provider.js';
 
 const PROVIDERS: Record<string, (options: BrowserProviderOptions) => SearchProvider> = {
-  united: (options) => new UnitedProvider(options),
+  united: (options) => {
+    const credentials = unitedCredentials();
+    return new UnitedProvider({ ...options, ...(credentials === undefined ? {} : { credentials }) });
+  },
   american: (options) => new AmericanProvider(options),
 };
 
+/**
+ * Airline credentials from the environment, if a complete pair is there.
+ *
+ * Read here rather than through `loadConfig` because that validates a database
+ * URL and half a dozen other settings this script has no use for, and refusing
+ * to open a browser for want of Postgres would be absurd.
+ */
+function unitedCredentials(): { username: string; password: string } | undefined {
+  const username = process.env.UNITED_USERNAME;
+  const password = process.env.UNITED_PASSWORD;
+  if (username === undefined || password === undefined) return undefined;
+  if (username === '' || password === '') return undefined;
+  return { username, password };
+}
+
 async function main(): Promise<void> {
+  // Same narrow read as `login`: the session directory and airline credentials,
+  // without dragging in a database URL this script has no use for.
+  loadEnv({ path: resolve(import.meta.dirname, '../../.env'), quiet: true });
+
   const [name, origin, destination, date, ...flags] = process.argv.slice(2);
   const build = name === undefined ? undefined : PROVIDERS[name];
 
   if (
+    name === undefined ||
     build === undefined ||
     origin === undefined ||
     destination === undefined ||
     date === undefined
   ) {
     console.error(
-      'usage: npm run probe -- <united|american> <ORIGIN> <DEST> <YYYY-MM-DD> [--headless]',
+      'usage: npm run probe -- <united|american> <ORIGIN> <DEST> <YYYY-MM-DD> [--days=N] [--headless]',
     );
     process.exit(2);
   }
 
   const headless = flags.includes('--headless');
+  const days = readDays(flags);
   const outputDir = join(process.cwd(), 'probe-output', `${name}-${origin}-${destination}-${date}`);
   await mkdir(outputDir, { recursive: true });
 
@@ -75,7 +103,18 @@ async function main(): Promise<void> {
   };
 
   const log = createLogger('debug', true);
-  const session = new BrowserSession({ headless, log, onResponse: record, timeoutMs: 90_000 });
+  // The same signed-in profile the server would use, so a probe exercises the
+  // signed-in path rather than a signed-out one the scheduler never takes.
+  const stateDir = process.env.BROWSER_STATE_DIR ?? '.sessions';
+  const session = new BrowserSession({
+    headless,
+    log,
+    onResponse: record,
+    timeoutMs: 90_000,
+    snapshotDir: outputDir,
+    storageStatePath: sessionFileFor(stateDir, name),
+    profileDir: profileDirFor(stateDir, name),
+  });
   const provider = build({
     session,
     log,
@@ -89,12 +128,13 @@ async function main(): Promise<void> {
     origins: [origin.toUpperCase()],
     destinations: [destination.toUpperCase()],
     startDate: date,
-    endDate: date,
+    endDate: addDays(date, days - 1),
     cabins: ['J'],
     programs: [],
   };
 
-  console.log(`\nprobing ${name}: ${origin} → ${destination} on ${date}\n`);
+  const range = days === 1 ? `on ${date}` : `${date} … ${query.endDate} (${days} days)`;
+  console.log(`\nprobing ${name}: ${origin} → ${destination} ${range}\n`);
   if (!headless) console.log('solve any bot challenge in the browser window if one appears\n');
 
   try {
@@ -103,6 +143,13 @@ async function main(): Promise<void> {
     const calendar = result.offers.filter((offer) => offer.fidelity === 'calendar');
     console.log(`  ${calendar.length} at calendar fidelity, ${result.offers.length - calendar.length} full itineraries`);
     console.log(`  ${result.callsUsed} page loads`);
+
+    // How wide the strip really is, which is what sets a provider's
+    // calendarSpanDays. Reported as observed dates rather than inferred from
+    // the count, since one date can appear once per cabin.
+    const dates = [...new Set(result.offers.map((offer) => offer.flightDate))].sort();
+    const span = dates.length === 0 ? 'none' : `${dates[0] ?? ''} … ${dates.at(-1) ?? ''}`;
+    console.log(`  ${dates.length} distinct dates priced: ${span}`);
     for (const offer of result.offers.slice(0, 8)) console.log(`  ${JSON.stringify(offer)}`);
     await writeFile(join(outputDir, 'result.json'), JSON.stringify(result, null, 2));
   } catch (error: unknown) {
@@ -111,6 +158,27 @@ async function main(): Promise<void> {
 
   console.log(`\ncaptured ${saved} JSON responses into ${outputDir}`);
   await session.close();
+}
+
+/**
+ * Widens the search window past the single anchor date.
+ *
+ * A one-day probe cannot answer the question probes are mostly run to answer.
+ * The providers filter a calendar strip down to the window they were given, so
+ * asking about one date reports one date back however many the airline sent,
+ * and the strip width — the number that sets `calendarSpanDays` — stays
+ * invisible.
+ */
+function readDays(flags: readonly string[]): number {
+  const flag = flags.find((value) => value.startsWith('--days='));
+  if (flag === undefined) return 1;
+
+  const parsed = Number(flag.slice('--days='.length));
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    console.error(`ignoring ${flag}: expected a whole number of days`);
+    return 1;
+  }
+  return parsed;
 }
 
 main().catch((error: unknown) => {

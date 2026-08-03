@@ -45,6 +45,8 @@ function toPreferences(row: PreferenceRow): Preferences {
     defaultSchedule: row.defaultSchedule,
     minScore: row.minScore,
     cooldownHours: row.cooldownHours,
+    directOnly: row.directOnly,
+    saverOnly: row.saverOnly,
     updatedAt: row.updatedAt,
   };
 }
@@ -65,6 +67,8 @@ function toSearchJob(row: SearchJobRow): SearchJob {
     schedule: row.schedule,
     minScore: row.minScore,
     cooldownHours: row.cooldownHours,
+    directOnly: row.directOnly,
+    saverOnly: row.saverOnly,
     lastRunAt: row.lastRunAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -149,6 +153,8 @@ export class MemoryRepository {
       defaultSchedule: input.defaultSchedule,
       minScore: input.minScore,
       cooldownHours: input.cooldownHours,
+      directOnly: input.directOnly,
+      saverOnly: input.saverOnly,
     });
 
     const updated = await this.db

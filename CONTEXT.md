@@ -18,13 +18,48 @@ it. Sarif's own code is deliberately left close to upstream so its improvements 
 ## State: works, except the airlines
 
 The pipeline runs end to end — expansion, search, change detection, digest, email, scheduling — and
-is verified by real runs through the HTTP API plus 229 tests. Note that `npm --workspace server run
-test` reports 168 passing and 61 *skipped*: everything touching the database is skipped unless
+is verified by real runs through the HTTP API plus 234 tests. Note that `npm --workspace server run
+test` reports 173 passing and 61 *skipped*: everything touching the database is skipped unless
 `TEST_DATABASE_URL` is set, so a green run on its own says less than it appears to. Use
-`npm run test:db` to exercise the rest. **Neither airline provider works yet**, so the system
+`npm run test:db` to exercise the rest. **Neither airline provider works yet**, so the platform
 currently runs on generated sample data labelled `fixture` everywhere it appears.
 
-All of it is committed as of `db34e9a`, which is where a fresh session should start reading.
+Live award data does exist, but only in Sarif. `app/` has a working Seats.aero integration and, with
+a Pro key in its Setup modal, its Award Search tab returns real availability. The platform cannot:
+`SEATS_API_KEY` is validated by `config.ts` and read by nothing, and `buildProviderRegistry` still
+hard-codes `seats-aero` as `not implemented yet`. Two separate consumers, one of which works.
+
+The United form-driving work is **in the working tree and uncommitted** as of `f7de7be`. Its
+selectors have since been corrected against the live site and verified by screenshot: a probe now
+fills United's booking form completely — one-way, *Book with miles* checked, `San Francisco SFO` to
+`Beijing PEK`, a date the picker accepted — and submits it.
+
+**Two blockers stood behind that silence, and both are now identified.** The first was a typed date;
+it is fixed. The second is the sign-in wall the owner described, and it is real — confirmed by
+screenshot rather than inferred. See the two entries below.
+
+**A signed-in search has now gone all the way through, and United returned real award pricing.** The
+session-cookie replay described below was the last thing in the way. A probe drove the form, reached
+the results page with no sign-in prompt, and captured a 419 KB `/api/flight/FetchFlights` and a
+38 KB `/api/flight/FetchAwardCalendar`, alongside a `/xapi/myunited/User/profile` call that only a
+signed-in visitor gets. A failure snapshot from the same run shows United's home page rendering a
+*MileagePlus Premier Silver* badge, which is the account, not a guess.
+
+So the parsers have finally been checked against the real thing, and the results were uneven — see
+the payload section below. `parseUnited` was right. `parseUnitedCalendar` returned **zero days**
+against a response listing seven priced ones, for two independent reasons, and the calendar sweep
+was being handed the wrong response entirely. All three are fixed and pinned by tests built from the
+live shape.
+
+**United now works end to end.** A probe of SFO→PEK in business returned **58 offers in 3 page
+loads** — 5 at calendar fidelity, 53 full itineraries — with real pricing: nonstop UA at 448,500
+miles, everything on the route labelled `Standard`. Both phases of the sweep-then-detail machinery
+ran, which had never happened before.
+
+Three things stood between the filled form and that result, and all three were silent. Two were
+controls nobody had set: **"Choose your program"**, whose placeholder makes United refuse to submit
+at all, and **"Flexible dates"**, which is what turns a seven-day strip into a priced month. The
+third was `isSignedIn`, which read a signed-in page as signed out. Each has its own entry below.
 
 ## What a live probe established about the airlines
 
@@ -43,6 +78,267 @@ home page. A probe captured 28 real JSON responses and every one was homepage co
 availability at all. It will have to be driven through the form, the way `american/provider.ts`
 already attempts.
 
+**United is behind Akamai too.** A form-driven probe captured three 18-byte `{"success": true}`
+responses from a randomised path on `www.united.com` — Akamai Bot Manager's sensor endpoint
+acknowledging telemetry — plus an mPulse config fetch, and no united.com content JSON whatsoever.
+Only American was expected to face Akamai. What this does *not* establish is whether Akamai blocked
+anything: the same run was invalidated by the bug below, so the form may simply never have been
+touched. Do not conclude United blocks form automation until a run with working selectors says so.
+
+**United's real selectors, read off the live page.** Recorded here because a captured DOM is
+expensive to get and cheap to lose. The booking panel is `#bookFlightTab-panel` and everything is
+resolved inside it; the home page also carries an "Explore destinations" map with its own airport
+box, and page-wide selectors reach that one too. Origin and destination are
+`#bookFlightOriginInput` and `#bookFlightDestinationInput`. The award switch is `#award`
+(`name="AwardTravel"`, capitalised — an `input[name="awardTravel"]` guess matches nothing, since
+CSS compares attribute values case-sensitively unless told otherwise). One-way is
+`#radiofield-item-id-flightType-1`. Submit is `button[aria-label="Find flights"]`, and the bare
+`button[type="submit"]` matches three things on this page.
+
+**The cabin is a plain `<select>`, and leaving it alone searches Economy.** `#cabinType`,
+`name="bookFlightModel.cabinType"`. **United ships two different versions of this menu**, which is
+the trap: a signed-out page offered three options with `2` reading "Business or First", while a
+signed-in award search offers four — `0` Economy, `1` Premium economy, `2` Business, `3` First. Both
+were read off live pages. So the numbers mean different cabins depending on which menu is rendered,
+and selecting `2` for a First-only search asks the four-option menu for Business, quietly, with
+results that look entirely plausible. `cabinLabel` therefore asks by visible text and falls back to
+`cabinOption`'s number: "First" matches nothing on the three-option menu, falls back to `2`, and
+`2` is the combined "Business or First" there, which is right. `parseUnited` still reads the real
+cabin back off each result, since the combined option genuinely returns both. The reason it is set rather than filtered
+afterwards: the form defaults to Economy, so a business-class monitor that never touches this
+control runs an economy search, finds no business space, and reports an empty market for a cabin it
+never asked about — the same silent-failure shape as the award toggle, and `#selectCabin` treats a
+missing control as fatal for the same reason.
+
+**The date field does not exist until one-way is selected.** A round trip renders a date *range*,
+and `#DepartDate_start` — the id is one half of that widget, so a bare `#DepartDate` never matches —
+appears only once the trip type is set. Ordering the form filling is therefore load-bearing rather
+than stylistic. It takes `Oct 28`: abbreviated month, zero-padded day, and no year at all, which the
+widget infers.
+
+**The airport menu contains entries that are not airports.** This is what sent three consecutive
+probe windows to United's route map while reporting a missing date field. Typing `PEK` opens a menu
+whose entries are `Suggested search` (a heading), `Beijing (PEK)`, `Pekanbaru, ID (PKU)`, and
+`Not sure? You can also use our map` — and that last one navigates. Clicking the first entry is
+therefore wrong in a way that looks like a selector problem two steps later. `typeAhead` now requires
+the entry to contain the code in parentheses. Two further traps around the same control: the menu
+opens *before* its airports arrive, so waiting for the menu rather than for the entry picks the
+escape hatch; and typing a code without committing it leaves the field looking right while United's
+own state stays empty, which is silently a search for nowhere. A committed field reads back as
+`San Francisco SFO` rather than `SFO`, and that is the thing to check.
+
+**A typed date submits nothing, and this was the real cause of the silent form.** `Oct 28` typed
+into `#DepartDate_start` displays *identically* to `Oct 28` chosen from the calendar — same field,
+same text, and the screenshot of a fully filled form with a typed date is indistinguishable from one
+that works. But *Find flights* then does nothing whatever: no navigation, no request, no validation
+message. This is the third control on this form to punish typing over committing, after the two
+airport boxes, and it is the one that cost the most, because the symptom — a submit button that
+appears dead — reads as a blocked or gated page and sent the investigation to bot detection and then
+to sign-in before anyone suspected the date. Clicking the day cell instead produces an immediate
+navigation to `/fsr/choose-flights?...`. The rule for this form is now simple: **nothing is set
+until it has been committed through its own widget.**
+
+Day cells are matched by their label, which reads `Thursday, October 28, 2026`, and the year is part
+of the match rather than decoration: `October 2` as a substring also hits the 20th through the 29th,
+twelve cells on a live page, and Playwright would quietly click the first. `dayLabel` builds
+`October 28, 2026`; `formatDate` builds the `Oct 28` the *field* wants. Two formatters, deliberately.
+
+**"Choose your program" blocks the submit, and the browser calls the form valid.** `#corporateBooking`
+holds `0` "Choose your program", `1` "Regular or award travel", `2` "Business travel", `3` "Break
+from Business". Option `0` is a placeholder and the default, and United will not submit while it is
+selected — it renders a red *"Please enter a valid program."* under the control from its own script.
+
+Everything about how it fails is designed to mislead. The select is **not marked `required`**, so
+`form.checkValidity()` returns true, no field reports `valueMissing`, and the click produces no
+navigation, no request, no exception and no console error. It is indistinguishable from the typed-
+date bug and from a bot block, which is where the investigation went first — twice, across several
+probe runs — before a screenshot of the form happened to catch the red message. When *Find flights*
+does nothing again, read the form's own validation text before suspecting the network.
+
+It is selected by label rather than by value, because these values are positions in a list: adding a
+programme above this one renumbers the rest, and landing on "Business travel" would search a
+corporate channel while looking completely ordinary.
+
+**"Flexible dates" replaces the date field with a month menu.** `#flexibleDates`, `name="Flexible"`.
+Ticking it *removes* `#DepartDate_start` from the DOM entirely and puts a `<select>` of months in
+its place, so the search stops being "the 21st, with a few days either side" and becomes "October".
+This is the search the product actually wants, and it is what the owner was looking at when they
+described a month-long calendar of cheapest prices.
+
+The month menu carries **no id, no name and no label** — its id is a UUID regenerated on every
+render — so it is found by the shape of its options instead: values are first-of-month ISO dates,
+`2026-10-01=Oct`, a rolling twelve months from the current one. `select:has(option[value$="-01"])`
+distinguishes it from `#cabinType` (`0`,`1`,`2`) and `#corporateBooking`. Finding it by the very
+option it is being asked to accept has a useful property: a month United does not offer matches no
+control at all, rather than matching one that then quietly holds the wrong month.
+
+Because it swaps the date control out, flexible must be set **before** anything tries to fill a
+date, and it is set in step with which date control the search intends to use — ticked for a sweep,
+unticked for an itinerary fetch. `ensureUnchecked` exists for the second half of that: the browser
+context is kept between searches, so a tick left over from the previous sweep does not merely widen
+the next search, it deletes the field that search is about to fill in.
+
+**United will not price award space for a signed-out visitor. Confirmed.** With the date fixed, the
+search reaches `/fsr/choose-flights` and United renders the flight grid as empty grey skeletons
+behind a modal reading *"Sign in for the best experience"*, asking for an "Email or MileagePlus®
+number". No availability request is ever made. This is what the owner said at the outset and it is
+now established rather than assumed.
+
+The demand appears **only on the results page**. A signed-out home page shows no prompt at all — its
+account area sits on "Loading..." indefinitely — so an `isSignedIn` check made before submitting
+returns a confident yes and then waits ninety seconds for results that were never coming. Check
+after submitting, which is what `#submitSearch` now does.
+
+There is no sign-in *page* to check instead: `/en/us/account/login` returns "Page not found". Sign-in
+is a modal, raised by `#loginButton` in the header or by United itself over refused results, and it
+asks in **two steps** — `#MPIDEmailField` (`name="MileagePlusLogin.MPIDEmailField"`), then
+*Continue*, and only then does a password field exist. Filling both at once finds nothing to fill.
+
+**`isSignedIn` was inverted, and it was wrong.** It inferred a session from the *absence* of
+`#loginButton`, on the belief that a signed-in header stops showing the sign-in control. United does
+not swap that control out — it relabels it. On a signed-in page `#loginButton` is still there,
+reading `aria-label="Hi, ZL Premier Silver 60,375 miles"`, and clicking it opens an account flyout
+rather than a login modal. So a fully signed-in search reported itself signed out, went to
+authenticate, clicked the account button, and failed looking for `#MPIDEmailField` — a field a
+signed-in visitor is never shown. The failure snapshot had the account panel open on screen,
+MileagePlus number and balance and all, which is how it was caught.
+
+It now waits for the header to *name an account*, which also fixes the hazard the inversion carried
+in the other direction: a page that never finished loading showed no sign-in control and therefore
+read as signed in. A half-loaded page now reads as signed out, which is the safe way round — the
+caller refuses to search rather than reporting an empty market for a route nobody looked at. The
+cost moved too: the check used to spend its full timeout whenever it was signed in, and now spends
+it only when signed out.
+
+**A saved `storageState` does not restore a United login, on its own.** This is the uncomfortable
+one, and the narrow fix described below now works: signed-in searches have since run repeatedly
+against a profile plus replayed session cookies, without a sign-in prompt. A session
+captured by hand — including an SMS code and *remember this browser* — reads as signed out when
+replayed four minutes later, through the same `BrowserSession`, with all 60 cookies restored and
+`AuthCookie`, `Session`, `SID` and `User` all present. So the cookies are not sufficient, and the
+leading suspicion is `sessionStorage`, which Playwright's `storageState` does not carry and which
+dies with the browser context. Unproven: confirming it needs a signed-in capture to compare against,
+which nobody has taken yet.
+
+What *does* survive is the `Device` cookie, expiring in roughly a year — the *remember this browser*
+token from the manual sign-in.
+
+**Automated sign-in with real credentials fails before United sees them.** Tried twice with a valid
+account. The modal fills, *Continue* is pressed, and it answers "Something went wrong. Please try
+again." within a second — and the captured traffic shows **no login request at all**: 43 JSON
+responses, of which the only auth-related one is `/api/auth/anonymous/token`, issued before the
+attempt. The banner is rendered client-side with no credential POST behind it.
+
+Typing the identifier a keystroke at a time rather than assigning it changed nothing, which rules
+out the commit-versus-fill trap that explains the rest of this form. The remaining explanation that
+fits is the login request being refused at the Akamai edge — the same edge that resets connections
+for headless Chromium — since a person signing in through a headed window on this same machine
+succeeds every time.
+
+Do not iterate on this blindly. Every attempt is a real authentication against a real account, and
+repeated failures lock accounts.
+
+**So the browser is now a persistent profile, and that is the thing to test next.** `BrowserSession`
+takes a `profileDir` and runs `chromium.launchPersistentContext` against it, and `npm run login`
+signs in *to that same directory* rather than exporting cookies for a search to replay. The agent
+stops imitating the browser that authenticated and becomes it, which brings session storage,
+IndexedDB and whatever device state Akamai keeps outside the cookie jar — the leading explanation
+for a restored `storageState` coming back signed out.
+
+Untested against United: it needs a sign-in, which needs an account. Two consequences to know
+about. A profile directory is **locked by whichever browser holds it**, so signing in by hand while
+the server runs will fail on whoever starts second. And a profile is platform-specific, so one
+created on macOS is not the one a Linux container should use — the bind mount in
+`docker-compose.yml` predates this and is now questionable.
+
+**The profile works. What it cannot keep is the login itself.** Measured rather than assumed, with
+`npm --workspace server run session -- united`, which reads a launch's cookies off disk without
+asking United anything. A relaunched profile restored `Device` (72 chars, a year out — the *remember
+this browser* token did survive) and `User` (309 chars, carrying a `RememberID`), with one empty
+value in 32, so nothing is failing to decrypt. `AuthCookie` was **absent**, and that is the whole
+problem: United's login is a *session* cookie, as are `SID`, `Session` and `PIM-SESSION-ID`.
+Chromium discards those on exit no matter how persistent the profile is, so every restart lands
+signed out and asks for an account again.
+
+Chromium's own "continue where you left off" preference does not rescue this. Writing
+`session.restore_on_startup` into the profile before launch was tried against a throwaway origin and
+the session cookie was gone after reopening either way — Playwright's launch overrides it.
+
+So `BrowserSession` now replays session cookies from the export beside the profile, and *only*
+those: the profile owns everything durable, and a cookie is only injected where the profile has none
+of its own, so a fresh `_abck` is never overwritten with a stale one. Restoring the whole export
+into a clean context is the thing that was already shown not to work; this is the narrow part of it
+Chromium cannot do for itself. After the change the same check restores 47 cookies instead of 32,
+with `AuthCookie`, `SID` and `Session` among them. **Whether United accepts that as a live session is
+untested** — it needs a real search — but a signed-out result now means United rejected the session
+rather than never being offered one.
+
+**The user agent contradicted the browser sending it.** A hard-coded `Chrome/140.0.0.0` against a
+bundled Chromium reporting `151.0.7922.34`. The UA string is overridable and `Sec-CH-UA` client
+hints are not — Chromium emits those from its real version — so every request carried two different
+identities, which is a contradiction no real browser produces and a plausible reason for United
+declining to remember the device across sign-ins. The override is now dropped entirely on the
+profile path, where a headed Chromium's own string is genuine and self-consistent, and derived from
+`browser.version()` on the fresh-context path, where only the `HeadlessChrome` tell is removed. If a
+hard-coded version string ever comes back, this is what it breaks.
+
+## What United's real payload says
+
+All of this is from one signed-in capture, SFO→PEK, business, October 2026. `parse.test.ts`
+reproduces the shape rather than the file, because probe output carries cart and session identifiers
+and is gitignored.
+
+**The results page makes two different calls, and they were read as one.** `/api/flight/FetchFlights`
+carries itineraries; `/api/flight/FetchAwardCalendar` carries the flexible-date strip. Both
+`matchesCalendar` and `matchesDetail` pointed at `FetchFlights`, so the calendar parser was fed the
+itinerary response — which contains no strip — and found nothing on a page that was displaying seven
+priced days at that moment. Itineraries arrive first, the calendar a moment later.
+
+**The strip is seven days and it is *centred* on the date searched — in exact-date mode.** A search
+for 21 October priced the 18th to the 24th. This is still what an itinerary fetch sees, but it is no
+longer how sweeps work: flexible-date mode prices a whole month instead, so the centring no longer
+has to be compensated for and `anchorDate` is gone. Worth keeping on record, because it is the
+behaviour any future code that submits a *date* will meet.
+
+**`AwardType` is exactly `Saver` or `Standard`,** on every solution, in both payloads. This is the
+field `saverOnly` filters on and `isSaverFare` matches it. It was previously read only at itinerary
+level; the calendar carries it too and now keeps it, because a strip that knows Saver from Standard
+is worth far more than one that only knows a number.
+
+**Cabins are codes, not prose.** One response contained `MIN-BUSINESS-SURP-OR-DISP`,
+`MIN-BUSINESS-SURP-OR-DISP-NOT-MIXED`, `ECO-PREMIUM-DISP`, `ECO-PREMIUM-DISP-NOT-MIXED` and
+`MIN-ECONOMY-SURP-OR-DISP`. `toCabin` matches on keywords so these already resolve correctly —
+"business" before "first", "premium" before "economy" — but it was written for prose like "United
+Polaris business" and the fact that it survives contact with these is luck worth knowing about. The
+`-NOT-MIXED` pairs are priced differently from their plain counterparts (204,300 against 250,000 in
+premium economy), so the plain form appears to permit a mixed-cabin itinerary. Nothing reads that
+distinction yet; `mixedCabin` exists on the model and is not populated from the calendar.
+
+**Two things broke the calendar parser, both silent.** Dates arrive as `10/18/2026` and `toDate`
+accepted only ISO, so every entry was rejected for having no date. And the mileage is not on the
+entry: it is an element of a `Prices` array beside a dollar tax, told apart by `Currency: "MILES"`.
+Either alone produces zero days, which is indistinguishable from an airline with no award space.
+
+**The prices themselves are worth reading before trusting an empty inbox.** Business on this route
+ran 448,500 to 518,700 miles, all `Standard`. The only `Saver` space in the whole seven-day strip was
+economy at 55,000. So a business + saver-only alert correctly reports nothing here — which is the
+system being right, and is also exactly what a broken parser looks like. That ambiguity is why
+`saverFilterIsBlind` raises a run problem instead of staying quiet.
+
+**United's typeahead is intermittent under repeated automation.** Across a dozen sessions in twenty
+minutes the suggestion menu sometimes never rendered, on the same code that had worked minutes
+earlier. Not diagnosed: it may be rate limiting, Akamai, or a race in the widget. Worth knowing
+before concluding that a selector is wrong — run it again before believing a failure.
+
+**A candidate selector list has to wait, not count.** The first version of `browser/form.ts` tested
+each candidate with `locator.count()`, which returns immediately — Playwright's automatic waiting
+covers actions like `click` and `fill` and never a query. Against a client-rendered booking widget
+every candidate reports absent, because `domcontentloaded` resolves long before React draws a form.
+The probe log is unmistakable once you know to look: the page load, four selector misses and the
+abort all carry the same one-second timestamp. Correct selectors would have failed identically. So
+`findFirst` now races `waitFor` across the candidates with `Promise.any`, and United gates on its
+origin box existing before it judges any other control.
+
 **Xvfb hangs on Apple Silicon.** Headed Chromium under `xvfb-run` in the container starts and then
 produces no output and never listens. Headless in the same container works fine. So
 `server/docker-entrypoint.sh` wraps the process in `xvfb-run` *only* when `BROWSER_PROVIDERS` is
@@ -59,6 +355,71 @@ so it cannot accidentally suppress anything. Ranking can arrive later without a 
 **Cooldown, not caps.** An earlier `max_notifications_per_run` was removed deliberately: a cap
 silently discards the rarest finds in a busy run. The only volume control is a per-offer cooldown
 (default 24h) that suppresses repeats of the same award. One digest per run, not one email per find.
+
+**United sweeps by calendar month, and the month is measured rather than assumed.** A flexible-date
+search for October returned a `FetchAwardCalendar` carrying **35 priced days, 27 September through
+31 October** — the whole month and then some. An exact-date search returns seven days centred on the
+date. So the two modes differ by more than convenience, and the month is roughly four times the
+coverage per page load.
+
+This replaced a fixed seven-day span that had been borrowed from American as a safe floor. Window
+generation is now a provider's own decision — `windows()` on `BrowserAwardProvider`, defaulting to
+the fixed span, overridden by United with `monthWindowsOf` — because the month is a unit United
+names rather than a width anyone chooses. `calendarSpanDays` is consequently ignored by United, and
+a test pins that: honouring it would be worse than ignoring it, since a 30-day span across a 31-day
+month would report the last day as searched while the page never priced it.
+
+Month windows are **clipped to the query**, which is the part that matters. Coverage is derived from
+the window rather than from what the page returned, so a window running to the 31st when the job
+asked only about the 12th to the 20th would record eleven days as searched-and-empty that nobody
+asked about — and change detection reads a known award on any of them as withdrawn, then
+rediscovers it as new next run. A steady drip of alerts about awards that never moved.
+
+**Clicking a checkbox is not the same as setting it.** `ensureChecked` exists because a click
+toggles, and the browser context is deliberately kept between searches so that United remembering
+"book with miles" from the previous run is the ordinary case. A click would turn the award search
+back into a cash search, which parses to zero offers and looks exactly like a quiet market.
+
+**Signing in is captured by hand, not scripted, by default.** `npm run login -- united` opens a
+browser, waits while a person signs in, and saves the cookies; `BROWSER_STATE_DIR` says where.
+Credentials in the environment are supported but optional, and they are the fallback rather than the
+main route, for three reasons. A script cannot answer a verification code or a new-device check,
+which is exactly what an airline asks an unfamiliar machine. Authenticating on every run is the
+behaviour bot detection watches most closely, where a returning session with month-old cookies is
+the least remarkable thing on the site. And a failed automated sign-in, retried on a schedule, locks
+accounts — which is why `signIn` does not retry.
+
+The saved file deserves more care than the password does: it is already past two-factor. It is
+gitignored, excluded from Docker images, and bind-mounted into the container rather than baked in,
+since `npm run login` has to run on the host where there is a screen. One file per airline, so
+re-authenticating with United cannot disturb American — which is also why each airline gets its own
+`BrowserSession`, at the cost of a second Chromium when both are enabled.
+
+**A signed-out search fails rather than returning nothing.** `isSignedIn` treats "cannot tell" as
+signed out, deliberately: United answers a signed-out award search with silence rather than an
+error, so without the check a run reports an empty market for a route it never actually searched,
+and change detection then records every known award on that route as withdrawn.
+
+`assertSignedIn` runs **after** the form is submitted, which is the opposite of the obvious order
+and is also deliberate. United's home page shows no sign-in demand to a session it is about to
+refuse; the demand appears as a modal over the results page. Checking early returned a confident yes
+and then waited for results that were never coming.
+
+**Reporting filters are the owner's scope, not a ranking.** `directOnly` and `saverOnly` live on
+preferences and jobs, resolve through the same inheritance as everything else, and are applied in
+`AwardSearchAgent#surface`. They filter what is *emailed*, never what is searched or stored: a
+connecting flight recorded today is what makes tomorrow's price drop on it visible, and market data
+stays complete for everyone. This is not the ranking layer that was deliberately left out — it is
+the owner saying which awards they are monitoring, which is a different thing from the system
+deciding which finds deserve attention.
+
+`saverOnly` matches United's own fare label rather than a mileage threshold, so it needs no
+per-route number maintained by hand. The cost is that it depends on `parseUnited` populating
+`fareLabel`, which a live run has now confirmed it does — every offer in the SFO→PEK sweep carried
+one, all reading `Standard`, at both calendar and itinerary fidelity. A filter matching nothing
+looks exactly like a quiet market, so `saverFilterIsBlind` raises a run problem when the filter is
+on and not one offer carried a label — the failure becomes visible instead of reading as no
+availability. If saver-only searches ever go silent, check that problem before believing the market.
 
 **Fingerprints exclude price and seats.** An offer's identity is provider, program, route, date and
 cabin — the things that make it a distinct booking. Including price would make every price move look
@@ -96,19 +457,40 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
 | `server/src/core/search/providers/browser/provider.ts` | Two-phase sweep-then-detail machinery shared by both airlines. |
 | `server/src/agents/award-search.ts` | The sequence. Thin on purpose. |
 | `server/scripts/probe.ts` | Runs a real provider headed and saves every response. The tool for finishing the airlines. |
+| `server/src/core/search/providers/browser/form.ts` | Candidate-list form filling, and the reasons each helper is not the one-liner it looks like. |
+| `server/src/core/search/providers/united/signin.ts` | Detecting and establishing a signed-in session. Detection is verified against a live page; the automated sign-in itself is not. |
+| `server/scripts/login.ts` | Interactive sign-in capture. The route that survives two-factor prompts. |
 | `server/src/db/schema.ts` | Comments explain which columns are dormant and why. |
 
 ## Next steps
 
-1. **Make United work.** Drive its form rather than constructing a URL — mirror
-   `american/provider.ts#submitSearch`. Iterate with `probe`, which runs the provider itself so a
-   passing probe means the agent's own code path works. Selectors are the fragile part; write them
-   as candidate lists as American does.
-2. **Validate the parsers against a real payload.** `parseUnitedCalendar`, `parseUnited`,
-   `parseAmericanCalendar` and `parseAmerican` are structural guesses. Probe output lands in
-   `server/probe-output/` (gitignored — it can contain session identifiers).
-3. **Then American**, which additionally faces Akamai and may need a visible browser.
-4. **Dashboard tab in Sarif**, as a thin client of the existing API. No new backend work needed.
+1. **Run the monitor for real, on a schedule.** United works; nothing is known to be blocking it.
+   The remaining unknown is what a *repeated* run looks like — how long a signed-in session lasts
+   across hours rather than minutes, whether the intermittent typeahead costs a sweep now and then,
+   and whether change detection produces sensible digests over several runs of the same route. That
+   needs elapsed time rather than another fix, and it is the fastest way to find out whether the
+   MVP does the job it was asked for: SFO→PEK, business, nonstop, Saver, three times a day.
+
+   Expect it to be quiet. Business on this route priced 448,500 to 650,000 miles, every one of them
+   `Standard`, so a Saver-only filter correctly reports nothing — which is the system working and is
+   also what a broken parser looks like. `saverFilterIsBlind` exists for exactly that ambiguity;
+   trust it over an empty inbox.
+2. **Sessions across restarts are still the fragile part.** United's login is a session cookie, kept
+   alive by replaying it into the persistent profile. That has been shown to work, repeatedly, but
+   only within one working session — nobody has watched it survive a day, a reboot, or a container
+   restart. If searches start reporting sign-in failures on a schedule, this is the first place to
+   look, and `npm --workspace server run session -- united` answers it without spending a sign-in
+   attempt.
+3. **Validate American's parsers**, which remain structural guesses of exactly the kind United's
+   calendar parser turned out to be. Assume they are wrong until a payload says otherwise: United's
+   was broken in two independent ways and reported no error for either.
+4. **Consider a Seats.aero provider for the platform.** Deliberately not built: the owner chose to
+   use Sarif's existing integration rather than duplicate it server-side. It remains the cheapest
+   route to real data for the monitor, and the plumbing is already in place — `SEATS_API_KEY` and
+   `SEATS_DAILY_BUDGET` are validated, and `buildProviderRegistry` has the `seats-aero` slot. The
+   budget matters: the 1000 calls per UTC day are shared with the dashboard's interactive searches.
+5. **Then American**, which faces the same Akamai edge and may need a visible browser.
+6. **Dashboard tab in Sarif**, as a thin client of the existing API. No new backend work needed.
 
 ## Open questions
 
@@ -118,6 +500,42 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
   probe never saw?
 - American's calendar strip is ~7 days against United's ~30. Is covering a month of dates worth 4×
   the page loads, or should American be scheduled less often?
+- Does United show *more* award space to a business-cabin search than an economy one filtered
+  afterwards, or the same rows priced differently? The form is now set to `Business or First`
+  regardless, since defaulting to Economy is indefensible, but nobody has compared the two payloads.
+- Does the `-NOT-MIXED` suffix on a cabin code mean the plain form permits a mixed-cabin itinerary?
+  The prices differ, so something distinguishes them, and `mixedCabin` on the model is unpopulated.
+- Is `Cheapest` on a calendar solution the same claim as `Cheapest` on the day? Both appear, they
+  disagree, and only the solution-level one is read.
+- Once a form submit has established whatever state the results page needs, the old
+  `/fsr/choose-flights?...` deep link **does** work: navigating straight to it in a session that had
+  already searched landed on the results page and stayed there, rather than bouncing to the home
+  page as it did from a cold context. So a sweep could drive the form once and then navigate for
+  every window after it, which would replace roughly a dozen widget interactions per window with one
+  `goto`. Not built, and the open part is whether the deep link keeps working in a *fresh* context
+  once a signed-in session exists, or whether the form submit is what unlocks it.
+- Pages under automation throw `__name is not defined` repeatedly, alongside United's own
+  "Error serializing unrecognized object" complaints from its autocomplete. `__name` is an esbuild
+  artefact, which points at something of ours compiled by `tsx` being injected into the page rather
+  than at United. Searches work regardless, so it is noise rather than a blocker — but it means a
+  script of ours is failing in the page, and that is worth knowing before trusting any future
+  injected script.
+- The flexible calendar returned 35 days for October, four of them in September. Nothing reads the
+  days outside the month asked for, and clipping to the window means they are discarded rather than
+  recorded. Is a sweep of consecutive months therefore repricing the same handful of days twice?
+- Why does a restored `storageState` come back signed out? `sessionStorage` is the suspect. If it is,
+  capturing and re-injecting it alongside the cookies would make the saved-session route work and
+  remove the reason to keep a password in the environment.
+
+## Environment notes for agents without a host shell
+
+Worth knowing before planning work, because it shapes what can be verified. The probe cannot run in
+a Linux sandbox: `united.com` is unreachable through a proxy allowlist, Chromium is absent, and a
+`node_modules` installed on macOS carries a darwin-arm64 esbuild that `tsx` refuses on Linux — so
+`npm run probe` and `npm run dev` both fail there while `vitest`, `tsc` and `eslint` run fine. Probe
+output does land in the repo, so an agent with file access can read the saved JSON, DOM and
+screenshots even when it cannot produce them. `npm run test:db` needs Docker and has not been run
+against the uncommitted changes; nothing in them touches the database layer.
 
 ## Environment notes
 

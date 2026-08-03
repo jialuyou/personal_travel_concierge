@@ -20,6 +20,7 @@ import type { Logger } from '../logger.js';
 import type { EventBus } from '../core/events/bus.js';
 import type { DetectionStore, RecordedChange } from '../core/detection/store.js';
 import { isNotifiable } from '../core/detection/classify.js';
+import { isOfInterest, saverFilterIsBlind } from '../core/detection/interest.js';
 import type { MemoryRepository } from '../core/memory/repository.js';
 import type { ResolvedSearchJob } from '../core/memory/model.js';
 import { expandSearchJob } from '../core/search/expansion.js';
@@ -154,6 +155,18 @@ export class AwardSearchAgent {
       signal,
     );
 
+    // Before anything downstream reports zero opportunities and looks calm
+    // about it. A saver-only filter against offers that carry no fare label
+    // rejects all of them, which reads identically to a market with nothing in
+    // it — and the parsers producing those labels have never been checked
+    // against a real payload.
+    if (saverFilterIsBlind(offers, { directOnly: job.directOnly, saverOnly: job.saverOnly })) {
+      problems.push(
+        `saver-only is set, but none of the ${String(offers.length)} offers found carried a fare ` +
+          'label, so nothing can match — check the provider parser rather than assuming no space',
+      );
+    }
+
     const changes = await this.#detection.record({
       userId,
       runId,
@@ -234,9 +247,12 @@ export class AwardSearchAgent {
   /**
    * Decides what is worth telling someone about, and says so.
    *
-   * Two filters, both about repetition rather than merit: withdrawals are
-   * recorded but never emailed, and an award already reported stays quiet until
-   * its cooldown expires. Nothing is dropped for being insufficiently good.
+   * Four filters, none of them a judgement of merit. Withdrawals are recorded
+   * but never emailed; an award already reported stays quiet until its cooldown
+   * expires; and the two interest filters are the user's own stated scope —
+   * non-stop only, saver fares only — rather than a ranking deciding which
+   * finds deserve attention. Nothing is dropped for being insufficiently good,
+   * which remains deliberate.
    */
   async #surface(
     userId: string,
@@ -244,7 +260,15 @@ export class AwardSearchAgent {
     runId: string,
     changes: readonly RecordedChange[],
   ): Promise<string[]> {
-    const candidates = changes.filter((change) => isNotifiable(change.kind));
+    const filter = { directOnly: job.directOnly, saverOnly: job.saverOnly };
+    const candidates = changes.filter(
+      (change) =>
+        isNotifiable(change.kind) &&
+        // A notifiable change always has an observed offer; the only kind
+        // without one is `gone`, which is not notifiable.
+        change.offer !== undefined &&
+        isOfInterest(change.offer, filter),
+    );
     if (candidates.length === 0) return [];
 
     const since = new Date(this.#now().getTime() - job.cooldownHours * 3_600_000);

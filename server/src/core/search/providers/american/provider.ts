@@ -21,6 +21,7 @@ import {
   type Leg,
   type RouteWindow,
 } from '../browser/provider.js';
+import { clickFirst, fillFirst } from '../browser/form.js';
 import { parseAmerican, parseAmericanCalendar } from './parse.js';
 
 /** The XHR the results page makes to American's own backend. */
@@ -93,37 +94,16 @@ export class AmericanProvider extends BrowserAwardProvider {
   ): Promise<void> {
     await page.goto(HOME, { waitUntil: 'domcontentloaded' });
 
-    await this.#fill(page, ['#reservationFlightSearchForm\\.originAirport', '#orignAirport', 'input[name="originAirport"]'], origin);
-    await this.#fill(page, ['#reservationFlightSearchForm\\.destinationAirport', '#destinationAirport', 'input[name="destinationAirport"]'], destination);
+    await fillFirst(page, ['#reservationFlightSearchForm\\.originAirport', '#orignAirport', 'input[name="originAirport"]'], origin);
+    await fillFirst(page, ['#reservationFlightSearchForm\\.destinationAirport', '#destinationAirport', 'input[name="destinationAirport"]'], destination);
 
     // One way, so only a departure date is required.
-    await this.#click(page, ['#flightSearchForm\\.tripType\\.oneWay', 'input[value="oneWay"]', 'label[for="oneWay"]']);
-    await this.#click(page, ['#flightSearchForm\\.tripType\\.redeemMiles', 'input[name="redeemMiles"]', 'label[for="redeemMiles"]']);
+    await clickFirst(page, ['#flightSearchForm\\.tripType\\.oneWay', 'input[value="oneWay"]', 'label[for="oneWay"]'], { log: this.log });
+    await clickFirst(page, ['#flightSearchForm\\.tripType\\.redeemMiles', 'input[name="redeemMiles"]', 'label[for="redeemMiles"]'], { log: this.log });
 
-    await this.#fill(page, ['#aa-leavingOn', 'input[name="departDate"]', '#departDate'], formatDate(date));
+    await fillFirst(page, ['#aa-leavingOn', 'input[name="departDate"]', '#departDate'], formatDate(date));
 
-    await this.#click(page, ['#flightSearchForm\\.button\\.reSubmit', 'button[type="submit"]', '#search-flights']);
-  }
-
-  async #fill(page: Page, selectors: string[], value: string): Promise<void> {
-    for (const selector of selectors) {
-      const field = page.locator(selector).first();
-      if ((await field.count()) === 0) continue;
-      await field.fill(value);
-      return;
-    }
-    throw new Error(`no matching field for ${selectors[0] ?? 'unknown'}`);
-  }
-
-  async #click(page: Page, selectors: string[]): Promise<void> {
-    for (const selector of selectors) {
-      const target = page.locator(selector).first();
-      if ((await target.count()) === 0) continue;
-      await target.click();
-      return;
-    }
-    // Not fatal on its own: a layout may default to the state we wanted.
-    this.log.debug({ selectors }, 'no matching control; continuing');
+    await clickFirst(page, ['#flightSearchForm\\.button\\.reSubmit', 'button[type="submit"]', '#search-flights'], { log: this.log });
   }
 }
 

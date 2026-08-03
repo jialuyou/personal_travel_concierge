@@ -48,6 +48,13 @@ services:
       # password must be URL-safe; see the note in .env.example.
       DATABASE_URL: postgres://${POSTGRES_USER:-ptc}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ptc}
       APP_BASE_URL: http://app:3001
+      BROWSER_STATE_DIR: /sessions
+    # Signed-in airline sessions, bind-mounted from the host rather than kept in
+    # a named volume: `npm run login` runs on the host, because signing in needs
+    # a browser window and a person in front of it. A container that rebuilds
+    # would otherwise come back signed out.
+    volumes:
+      - ./server/.sessions:/sessions
     depends_on:
       db:
         condition: service_healthy

@@ -12,6 +12,8 @@ const preferences: Preferences = {
   defaultSchedule: '0 * * * *',
   minScore: 60,
   cooldownHours: 24,
+  directOnly: true,
+  saverOnly: true,
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 };
 
@@ -31,6 +33,8 @@ const bareJob: SearchJob = {
   schedule: null,
   minScore: null,
   cooldownHours: null,
+  directOnly: null,
+  saverOnly: null,
   lastRunAt: null,
   createdAt: new Date('2026-01-01T00:00:00Z'),
   updatedAt: new Date('2026-01-01T00:00:00Z'),
@@ -47,6 +51,20 @@ describe('resolveSearchJob', () => {
     expect(resolved.schedule).toBe('0 * * * *');
     expect(resolved.minScore).toBe(60);
     expect(resolved.cooldownHours).toBe(24);
+    expect(resolved.directOnly).toBe(true);
+    expect(resolved.saverOnly).toBe(true);
+  });
+
+  /**
+   * `false` is a real setting, not an absent one. A job that deliberately wants
+   * connections reported must be able to say so against preferences that say
+   * non-stop only, and a naive `job.directOnly ?? preferences.directOnly` would
+   * quietly ignore it.
+   */
+  it('lets a job override a boolean filter with false', () => {
+    const resolved = resolveSearchJob({ ...bareJob, directOnly: false }, preferences);
+    expect(resolved.directOnly).toBe(false);
+    expect(resolved.inherited).not.toContain('directOnly');
   });
 
   it('reports every field as inherited when the job overrides nothing', () => {

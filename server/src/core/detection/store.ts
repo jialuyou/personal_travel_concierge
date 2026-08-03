@@ -22,6 +22,14 @@ import { dedupeOffers, fingerprintOf } from './fingerprint.js';
 export interface RecordedChange extends DetectedChange {
   id: string;
   offerId: string;
+  /**
+   * The offer as observed this run, when there was one.
+   *
+   * Undefined for a withdrawal, where the whole point is that nothing was seen.
+   * Present so that deciding whether a change is worth an email — non-stop,
+   * saver-level — does not need a second read of what was just written.
+   */
+  offer?: AwardOffer;
 }
 
 /** A change with the offer it describes, ready to render. */
@@ -123,11 +131,21 @@ export class DetectionStore {
     const offerIds = await this.#upsert(observed, input.now);
     await this.#markGone(changes, known, input.now);
 
-    const rows = changes.flatMap((change) => {
+    // Paired up front rather than matched by position afterwards. A change
+    // whose offer id cannot be resolved is dropped here, so indexing `changes`
+    // against the inserted rows would shift every pairing past the first gap
+    // and attribute each change to the wrong award.
+    const pending = changes.flatMap((change) => {
       const offerId = offerIds.get(change.fingerprint) ?? known.get(change.fingerprint)?.id;
       if (offerId === undefined) return [];
-      return [
-        {
+      return [{ change, offerId }];
+    });
+    if (pending.length === 0) return [];
+
+    const inserted = await this.db
+      .insert(offerChanges)
+      .values(
+        pending.map(({ change, offerId }) => ({
           userId: input.userId,
           runId: input.runId,
           searchJobId: input.searchJobId,
@@ -138,21 +156,18 @@ export class DetectionStore {
           previousSeats: change.previousSeats,
           newSeats: change.newSeats,
           detectedAt: input.now,
-        },
-      ];
-    });
-    if (rows.length === 0) return [];
-
-    const inserted = await this.db
-      .insert(offerChanges)
-      .values(rows)
+        })),
+      )
       .returning({ id: offerChanges.id, offerId: offerChanges.offerId });
 
-    return changes.flatMap((change, index) => {
+    return pending.flatMap(({ change, offerId }, index) => {
       const row = inserted[index];
-      const offerId = offerIds.get(change.fingerprint) ?? known.get(change.fingerprint)?.id;
-      if (row === undefined || offerId === undefined) return [];
-      return [{ ...change, id: row.id, offerId }];
+      if (row === undefined) return [];
+      // Carried so a caller can decide whether this is worth reporting without
+      // reading the offer back. Absent for a withdrawal, which by definition
+      // was not observed this run — and which is never notified anyway.
+      const offer = observed.get(change.fingerprint);
+      return [{ ...change, id: row.id, offerId, ...(offer === undefined ? {} : { offer }) }];
     });
   }
 

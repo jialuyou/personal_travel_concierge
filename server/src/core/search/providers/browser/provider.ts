@@ -24,7 +24,7 @@ import type {
   Cabin,
 } from '../../model.js';
 import { ProviderUnavailableError, type SearchProvider } from '../../provider.js';
-import { addDays } from '../../dates.js';
+import { addDays, addMonths, endOfMonth, startOfMonth } from '../../dates.js';
 import { captureJson } from './capture.js';
 import type { BrowserSession } from './session.js';
 
@@ -62,23 +62,57 @@ export interface BrowserProviderOptions {
 
 /** Splits a query into route-and-month windows, the unit a calendar answers. */
 export function windowsOf(query: AwardSearchQuery, spanDays: number): RouteWindow[] {
-  const windows: RouteWindow[] = [];
-
-  for (const origin of query.origins) {
-    for (const destination of query.destinations) {
-      if (origin === destination) continue;
-      for (let start = query.startDate; start <= query.endDate; start = addDays(start, spanDays)) {
-        const last = addDays(start, spanDays - 1);
-        windows.push({
-          origin,
-          destination,
-          startDate: start,
-          endDate: last > query.endDate ? query.endDate : last,
-        });
-      }
+  return routesOf(query).flatMap(({ origin, destination }) => {
+    const windows: RouteWindow[] = [];
+    for (let start = query.startDate; start <= query.endDate; start = addDays(start, spanDays)) {
+      const last = addDays(start, spanDays - 1);
+      windows.push({
+        origin,
+        destination,
+        startDate: start,
+        endDate: last > query.endDate ? query.endDate : last,
+      });
     }
-  }
-  return windows;
+    return windows;
+  });
+}
+
+/**
+ * Splits a query into calendar months, clipped to what was actually asked for.
+ *
+ * For airlines whose flexible-date search takes a month rather than a date.
+ * The clipping matters more than it looks: a window is what coverage is
+ * recorded from, so a window running to the 31st when the query stopped on the
+ * 20th would record eleven days as searched-and-empty that nobody asked about,
+ * and change detection would read a known award on one of them as withdrawn.
+ */
+export function monthWindowsOf(query: AwardSearchQuery): RouteWindow[] {
+  return routesOf(query).flatMap(({ origin, destination }) => {
+    const windows: RouteWindow[] = [];
+    for (
+      let month = startOfMonth(query.startDate);
+      month <= query.endDate;
+      month = addMonths(month, 1)
+    ) {
+      const last = endOfMonth(month);
+      windows.push({
+        origin,
+        destination,
+        startDate: month < query.startDate ? query.startDate : month,
+        endDate: last > query.endDate ? query.endDate : last,
+      });
+    }
+    return windows;
+  });
+}
+
+/** Every route in a query, skipping the pairs that go nowhere. */
+function routesOf(query: AwardSearchQuery): Array<{ origin: string; destination: string }> {
+  return query.origins.flatMap((origin) =>
+    query.destinations
+      .filter((destination) => destination !== origin)
+      .map((destination) => ({ origin, destination })),
+  );
 }
 
 /**
@@ -157,6 +191,20 @@ export abstract class BrowserAwardProvider implements SearchProvider {
   }
 
   /**
+   * How this airline's calendar carves up a query.
+   *
+   * A fixed span of days by default, which is what a strip centred on a date
+   * gives you. United overrides it, because its flexible-date search asks for a
+   * month by name and there is no date to centre anything on. Estimating and
+   * searching both come through here so the two can never disagree — an
+   * estimate is a spending limit, and one that counts different windows from
+   * the search it is meant to bound is worse than none.
+   */
+  protected windows(query: AwardSearchQuery): RouteWindow[] {
+    return windowsOf(query, this.#spanDays);
+  }
+
+  /**
    * Gets the page to the flexible-date award results for a window.
    *
    * An action rather than a URL, because the two airlines differ exactly here.
@@ -165,7 +213,11 @@ export abstract class BrowserAwardProvider implements SearchProvider {
    * has to be driven through its form. Anything that only returned a string
    * would fit one and not the other.
    */
-  protected abstract openCalendar(page: Page, window: RouteWindow): Promise<void>;
+  protected abstract openCalendar(
+    page: Page,
+    window: RouteWindow,
+    cabins: readonly Cabin[],
+  ): Promise<void>;
   protected abstract matchesCalendar(url: string): boolean;
   protected abstract parseCalendar(
     payload: unknown,
@@ -174,7 +226,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
   ): AwardCalendarDay[];
 
   /** Gets the page to the results for one date. */
-  protected abstract openDetail(page: Page, leg: Leg): Promise<void>;
+  protected abstract openDetail(page: Page, leg: Leg, cabins: readonly Cabin[]): Promise<void>;
   protected abstract matchesDetail(url: string): boolean;
   protected abstract parseDetail(
     payload: unknown,
@@ -184,7 +236,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
 
   estimateCalls(query: AwardSearchQuery): number {
     if (!this.#appliesTo(query)) return 0;
-    const windows = windowsOf(query, this.#spanDays).length;
+    const windows = this.windows(query).length;
     return Math.min(windows * (1 + this.#detailDates), this.#maxLoads);
   }
 
@@ -196,7 +248,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
   async search(query: AwardSearchQuery, signal?: AbortSignal): Promise<AwardSearchResult> {
     if (!this.#appliesTo(query)) return { offers: [], callsUsed: 0 };
 
-    const windows = windowsOf(query, this.#spanDays);
+    const windows = this.windows(query);
     const offers: AwardOffer[] = [];
     let callsUsed = 0;
     let consecutiveFailures = 0;
@@ -310,6 +362,10 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       direct: false,
       airlines: [],
       fidelity: 'calendar',
+      // Carried when the strip states it, because the award level survives the
+      // loss of detail that everything else here suffers: a calendar knows
+      // nothing about routing or seats, but it does know Saver from Standard.
+      ...(day.fareLabel === undefined ? {} : { fareLabel: day.fareLabel }),
     };
   }
 
@@ -318,7 +374,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       const payload = await captureJson<unknown>({
         page,
         matches: (response) => this.matchesCalendar(response.url()),
-        trigger: () => this.openCalendar(page, window),
+        trigger: () => this.openCalendar(page, window, cabins),
       });
       return this.parseCalendar(payload, window, cabins);
     });
@@ -329,7 +385,7 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       const payload = await captureJson<unknown>({
         page,
         matches: (response) => this.matchesDetail(response.url()),
-        trigger: () => this.openDetail(page, leg),
+        trigger: () => this.openDetail(page, leg, cabins),
       });
       return this.parseDetail(payload, leg, cabins);
     });

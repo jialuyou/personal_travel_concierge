@@ -18,6 +18,8 @@ function job(overrides: Partial<ResolvedSearchJob> = {}): ResolvedSearchJob {
     schedule: '0 * * * *',
     minScore: 60,
     cooldownHours: 24,
+    directOnly: false,
+    saverOnly: false,
     lastRunAt: null,
     inherited: [],
     ...overrides,

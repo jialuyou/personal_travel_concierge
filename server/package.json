@@ -20,7 +20,9 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "playwright-install": "playwright install chromium",
-    "probe": "tsx scripts/probe.ts"
+    "probe": "tsx scripts/probe.ts",
+    "login": "tsx scripts/login.ts",
+    "session": "tsx scripts/session-status.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

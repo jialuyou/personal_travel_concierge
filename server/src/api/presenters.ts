@@ -20,6 +20,8 @@ export interface PreferencesResource {
   defaultSchedule: string;
   minScore: number;
   cooldownHours: number;
+  directOnly: boolean;
+  saverOnly: boolean;
   updatedAt: string;
 }
 
@@ -33,6 +35,8 @@ export function presentPreferences(preferences: Preferences): PreferencesResourc
     defaultSchedule: preferences.defaultSchedule,
     minScore: preferences.minScore,
     cooldownHours: preferences.cooldownHours,
+    directOnly: preferences.directOnly,
+    saverOnly: preferences.saverOnly,
     updatedAt: preferences.updatedAt.toISOString(),
   };
 }
@@ -58,6 +62,8 @@ export interface SearchJobResource {
     schedule: string | null;
     minScore: number | null;
     cooldownHours: number | null;
+    directOnly: boolean | null;
+    saverOnly: boolean | null;
   };
   effective: {
     origins: ResolvedSearchJob['origins'];
@@ -68,6 +74,8 @@ export interface SearchJobResource {
     schedule: string;
     minScore: number;
     cooldownHours: number;
+    directOnly: boolean;
+    saverOnly: boolean;
   };
   inherited: InheritableField[];
   /** Empty when the job is ready to run; otherwise what is still missing. */
@@ -93,6 +101,8 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       schedule: job.schedule,
       minScore: job.minScore,
       cooldownHours: job.cooldownHours,
+      directOnly: job.directOnly,
+      saverOnly: job.saverOnly,
     },
     effective: {
       origins: resolved.origins,
@@ -103,6 +113,8 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       schedule: resolved.schedule,
       minScore: resolved.minScore,
       cooldownHours: resolved.cooldownHours,
+      directOnly: resolved.directOnly,
+      saverOnly: resolved.saverOnly,
     },
     inherited: resolved.inherited,
     problems: searchJobProblems(resolved),

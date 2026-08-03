@@ -31,6 +31,30 @@ describe('loadConfig', () => {
     expect(config.NODE_ENV).toBe('development');
   });
 
+  /**
+   * Airline credentials are optional because `npm run login` captures a session
+   * by hand without them. Half a pair is a typo either way round: a username
+   * cannot sign in alone, and a lone password is an airline secret sitting in
+   * the environment doing nothing.
+   */
+  it('accepts a complete airline credential pair', () => {
+    const config = loadConfig({ ...valid, UNITED_USERNAME: 'MP123', UNITED_PASSWORD: 'secret' });
+    expect(config.UNITED_USERNAME).toBe('MP123');
+  });
+
+  it('accepts no airline credentials at all', () => {
+    expect(loadConfig(valid).UNITED_USERNAME).toBeUndefined();
+  });
+
+  it('rejects half an airline credential pair', () => {
+    expect(() => loadConfig({ ...valid, UNITED_USERNAME: 'MP123' })).toThrow(/UNITED_PASSWORD/);
+    expect(() => loadConfig({ ...valid, UNITED_PASSWORD: 'secret' })).toThrow(/UNITED_USERNAME/);
+  });
+
+  it('keeps signed-in sessions out of the working tree by default', () => {
+    expect(loadConfig(valid).BROWSER_STATE_DIR).toBe('.sessions');
+  });
+
   it('coerces numeric settings from strings', () => {
     const config = loadConfig({ ...valid, SERVER_PORT: '4000', SMTP_PORT: '465' });
     expect(config.SERVER_PORT).toBe(4000);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AwardCalendarDay } from '../../model.js';
-import { cheapestDates, windowsOf } from './provider.js';
+import { cheapestDates, monthWindowsOf, windowsOf } from './provider.js';
 
 const query = {
   origins: ['SFO'],
@@ -49,6 +49,50 @@ describe('windowsOf', () => {
     );
     expect(windows).toHaveLength(1);
     expect(windows[0]?.origin).toBe('SFO');
+  });
+});
+
+describe('monthWindowsOf', () => {
+  it('asks for one month as one window', () => {
+    expect(monthWindowsOf(query)).toEqual([
+      { origin: 'SFO', destination: 'PEK', startDate: '2026-10-01', endDate: '2026-10-31' },
+    ]);
+  });
+
+  it('splits a range that straddles a month boundary', () => {
+    const windows = monthWindowsOf({ ...query, startDate: '2026-10-20', endDate: '2026-12-05' });
+    expect(windows.map((window) => [window.startDate, window.endDate])).toEqual([
+      ['2026-10-20', '2026-10-31'],
+      ['2026-11-01', '2026-11-30'],
+      ['2026-12-01', '2026-12-05'],
+    ]);
+  });
+
+  /**
+   * The clipping is the part that matters. A window is what coverage is
+   * recorded from, so one running to the 31st when the query stopped on the
+   * 20th claims eleven days nobody asked about — and change detection reads a
+   * known award on any of them as withdrawn.
+   */
+  it('clips to the query rather than to the month it prices', () => {
+    const windows = monthWindowsOf({ ...query, startDate: '2026-10-12', endDate: '2026-10-20' });
+    expect(windows).toEqual([
+      { origin: 'SFO', destination: 'PEK', startDate: '2026-10-12', endDate: '2026-10-20' },
+    ]);
+  });
+
+  it('handles February without inventing a 31st', () => {
+    const windows = monthWindowsOf({ ...query, startDate: '2028-02-01', endDate: '2028-03-01' });
+    expect(windows.map((window) => window.endDate)).toEqual(['2028-02-29', '2028-03-01']);
+  });
+
+  it('crosses every origin with every destination, skipping a route to itself', () => {
+    const windows = monthWindowsOf({
+      ...query,
+      origins: ['SFO', 'PEK'],
+      destinations: ['PEK', 'PVG'],
+    });
+    expect(windows).toHaveLength(3);
   });
 });
 

@@ -243,6 +243,74 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     expect(channel.sent[0]?.subject).toContain('+2 more');
   });
 
+  describe('reporting filters', () => {
+    it('keeps quiet about a connection when only non-stops were asked for', async () => {
+      await memory.updateSearchJob(userId, jobId, { directOnly: true });
+      provider.offers = [offer({ direct: false })];
+
+      const outcome = await agent.run(userId, jobId);
+
+      // Recorded either way: a connection seen today is what makes a price drop
+      // on it visible tomorrow, whether or not anyone is emailed about it.
+      expect(outcome.offersSeen).toBe(1);
+      expect(outcome.changesDetected).toBe(1);
+      expect(outcome.surfaced).toBe(0);
+      expect(channel.sent).toHaveLength(0);
+    });
+
+    it('still emails the non-stop alongside it', async () => {
+      await memory.updateSearchJob(userId, jobId, { directOnly: true });
+      provider.offers = [
+        offer({ direct: false, flightDate: '2026-10-15' }),
+        offer({ direct: true, flightDate: '2026-10-16' }),
+      ];
+
+      const outcome = await agent.run(userId, jobId);
+
+      expect(outcome.changesDetected).toBe(2);
+      expect(outcome.surfaced).toBe(1);
+    });
+
+    it('keeps quiet about standard pricing when only saver fares were asked for', async () => {
+      await memory.updateSearchJob(userId, jobId, { saverOnly: true });
+      provider.offers = [
+        offer({ fareLabel: 'Everyday Award', flightDate: '2026-10-15' }),
+        offer({ fareLabel: 'Saver Award', flightDate: '2026-10-16' }),
+      ];
+
+      const outcome = await agent.run(userId, jobId);
+
+      expect(outcome.surfaced).toBe(1);
+    });
+
+    /**
+     * The failure this guard exists for. Without it the run below is
+     * indistinguishable from a route with no award space at all, and the
+     * fare-label parsing it depends on has never been checked against a real
+     * United payload.
+     */
+    it('reports a saver filter that no offer could satisfy, rather than looking calm', async () => {
+      await memory.updateSearchJob(userId, jobId, { saverOnly: true });
+      // The fixture carries no fare label, which is what a provider whose
+      // parser missed the field produces.
+      provider.offers = [offer()];
+
+      const outcome = await agent.run(userId, jobId);
+
+      expect(outcome.surfaced).toBe(0);
+      expect(outcome.problems.join(' ')).toMatch(/saver-only/);
+    });
+
+    it('says nothing about labels when the saver filter is off', async () => {
+      provider.offers = [offer()];
+
+      const outcome = await agent.run(userId, jobId);
+
+      expect(outcome.surfaced).toBe(1);
+      expect(outcome.problems).toEqual([]);
+    });
+  });
+
   it('records a withdrawal without emailing about it', async () => {
     provider.offers = [offer()];
     await agent.run(userId, jobId);

@@ -94,6 +94,8 @@ export const preferencesUpdateSchema = z
     defaultSchedule: cronExpression,
     minScore,
     cooldownHours,
+    directOnly: z.boolean(),
+    saverOnly: z.boolean(),
   })
   .partial()
   .strict();
@@ -116,6 +118,9 @@ const jobOverrides = {
   schedule: cronExpression.nullable().optional(),
   minScore: minScore.nullable().optional(),
   cooldownHours: cooldownHours.nullable().optional(),
+  // Nullable because null means "inherit", which is not the same as false.
+  directOnly: z.boolean().nullable().optional(),
+  saverOnly: z.boolean().nullable().optional(),
 };
 
 export const searchJobCreateSchema = z

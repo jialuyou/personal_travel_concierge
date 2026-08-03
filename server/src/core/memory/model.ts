@@ -32,6 +32,10 @@ export interface Preferences {
   defaultSchedule: string;
   minScore: number;
   cooldownHours: number;
+  /** Report only non-stop flights. Filters notifications, not the search. */
+  directOnly: boolean;
+  /** Report only awards the airline labels saver-level. */
+  saverOnly: boolean;
   updatedAt: Date;
 }
 
@@ -55,6 +59,8 @@ export interface SearchJob {
   schedule: string | null;
   minScore: number | null;
   cooldownHours: number | null;
+  directOnly: boolean | null;
+  saverOnly: boolean | null;
   lastRunAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -72,6 +78,8 @@ export const INHERITABLE_FIELDS = [
   'schedule',
   'minScore',
   'cooldownHours',
+  'directOnly',
+  'saverOnly',
 ] as const;
 
 export type InheritableField = (typeof INHERITABLE_FIELDS)[number];
@@ -94,6 +102,8 @@ export interface ResolvedSearchJob {
   schedule: string;
   minScore: number;
   cooldownHours: number;
+  directOnly: boolean;
+  saverOnly: boolean;
   lastRunAt: Date | null;
   /** Fields that came from preferences, so clients can label them as such. */
   inherited: InheritableField[];
@@ -122,6 +132,8 @@ export interface SearchJobInput {
   schedule?: string | null | undefined;
   minScore?: number | null | undefined;
   cooldownHours?: number | null | undefined;
+  directOnly?: boolean | null | undefined;
+  saverOnly?: boolean | null | undefined;
 }
 
 /** Same fields as creation, but a name change is optional too. */
