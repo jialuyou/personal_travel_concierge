@@ -13,6 +13,7 @@ const preferences: Preferences = {
   minScore: 60,
   cooldownHours: 24,
   directOnly: true,
+  maxStops: 9,
   saverOnly: true,
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 };
@@ -34,6 +35,7 @@ const bareJob: SearchJob = {
   minScore: null,
   cooldownHours: null,
   directOnly: null,
+  maxStops: null,
   saverOnly: null,
   lastRunAt: null,
   createdAt: new Date('2026-01-01T00:00:00Z'),

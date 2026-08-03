@@ -12,7 +12,8 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import type { OfferFidelity } from '../core/search/model.js';
+import type { FlightLeg, OfferFidelity } from '../core/search/model.js';
+import { NO_STOP_LIMIT } from '../core/detection/interest.js';
 
 /** Seats.aero cabin codes: economy, premium economy, business, first. */
 export const cabinEnum = pgEnum('cabin', ['Y', 'W', 'J', 'F']);
@@ -109,6 +110,16 @@ export const preferences = pgTable('preferences', {
   directOnly: boolean('direct_only').notNull().default(false),
 
   /**
+   * The most connections worth an email.
+   *
+   * The looser sibling of `directOnly`, for routes no airline flies non-stop:
+   * SFO to Shenyang exists as one stop through Beijing and as three hops via
+   * Manila and Shenzhen, and only the first is a trip anyone wants. Defaults to
+   * no limit so that adding it changes nothing for jobs that never asked.
+   */
+  maxStops: integer('max_stops').notNull().default(NO_STOP_LIMIT),
+
+  /**
    * Only tell me about awards the airline labels as saver-level.
    *
    * The difference between a business seat at 88,000 miles and the same seat at
@@ -173,6 +184,7 @@ export const searchJobs = pgTable(
     cooldownHours: integer('cooldown_hours'),
     /** Null inherits from preferences, as the other nullable columns do. */
     directOnly: boolean('direct_only'),
+    maxStops: integer('max_stops'),
     saverOnly: boolean('saver_only'),
 
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),
@@ -245,6 +257,11 @@ export const offers = pgTable(
     remainingSeats: integer('remaining_seats').notNull().default(0),
     direct: boolean('direct').notNull().default(false),
     airlines: text('airlines').array().notNull().default([]),
+    /**
+     * The legs flown, in order, when the provider reported them. Null at
+     * calendar fidelity, where the airline gave a price and nothing else.
+     */
+    legs: jsonb('legs').$type<FlightLeg[]>(),
 
     /**
      * Whether this came from a flexible-date calendar or a full itinerary. A
@@ -344,6 +361,12 @@ export const offerChanges = pgTable(
      * email actually described. Null on rows written before this was recorded.
      */
     fidelity: text('fidelity').$type<OfferFidelity>(),
+    /**
+     * The flights this change was reported as, so a later email can tell a
+     * genuinely different routing from one already described. Null for a
+     * withdrawal, and for a calendar row that never named a flight.
+     */
+    routing: text('routing'),
 
     /** 0..100. Always null today; reserved for ranking. */
     score: integer('score'),

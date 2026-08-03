@@ -210,4 +210,87 @@ describe('parseUnited', () => {
   it('drops cabins that were not asked for', () => {
     expect(parseUnited(FLIGHTS, { cabins: ['F'] })).toEqual([]);
   });
+
+  /**
+   * The bug that mailed out awards to the wrong continent. United's `Flight`
+   * object is the *first leg*, not the journey: a Shenyang itinerary arrives
+   * with `Destination: TPE` and the remaining hops in `Connections`. Reading
+   * the top-level field turned a search for SHE into offers for TPE, HKG and
+   * MNL, all of which were recorded and emailed as though they were the trip.
+   */
+  it('ends the journey where the last leg lands, not at the first connection', () => {
+    const connecting = {
+      data: {
+        Trips: [
+          {
+            Flights: [
+              {
+                Origin: 'SFO',
+                Destination: 'TPE',
+                DepartDateTime: '2026-10-15 01:10',
+                FlightNumber: 17,
+                MarketingCarrier: 'BR',
+                Connections: [
+                  {
+                    Origin: 'TPE',
+                    Destination: 'CAN',
+                    DepartDateTime: '2026-10-16 10:00',
+                    FlightNumber: 707,
+                    MarketingCarrier: 'BR',
+                  },
+                  {
+                    Origin: 'CAN',
+                    Destination: 'SHE',
+                    DepartDateTime: '2026-10-16 19:10',
+                    FlightNumber: 9651,
+                    MarketingCarrier: 'ZH',
+                  },
+                ],
+                Products: [
+                  {
+                    ProductType: 'Business',
+                    AwardType: 'Saver',
+                    Prices: [{ Currency: 'MILES', Amount: 110_000 }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const offers = parseUnited(connecting, { origin: 'SFO', destination: 'SHE', cabins: ['J'] });
+
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({
+      origin: 'SFO',
+      destination: 'SHE',
+      direct: false,
+      airlines: ['BR', 'ZH'],
+    });
+    expect(offers[0]?.legs).toEqual([
+      {
+        origin: 'SFO',
+        destination: 'TPE',
+        carrier: 'BR',
+        flightNumber: '17',
+        departAt: '2026-10-15 01:10',
+      },
+      {
+        origin: 'TPE',
+        destination: 'CAN',
+        carrier: 'BR',
+        flightNumber: '707',
+        departAt: '2026-10-16 10:00',
+      },
+      {
+        origin: 'CAN',
+        destination: 'SHE',
+        carrier: 'ZH',
+        flightNumber: '9651',
+        departAt: '2026-10-16 19:10',
+      },
+    ]);
+  });
 });

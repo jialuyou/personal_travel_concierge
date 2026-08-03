@@ -46,6 +46,25 @@ export interface AwardCalendarDay {
 }
 
 /** A single award opportunity as observed at a point in time. */
+/**
+ * One flown segment of an itinerary.
+ *
+ * Recorded because an award is not identified by its endpoints. Two business
+ * saver seats from SFO to Shenyang on the same day at the same price can be
+ * entirely different propositions — one connecting once through Shanghai, the
+ * other three times through Taipei and Guangzhou — and nothing above this level
+ * can tell them apart.
+ */
+export interface FlightLeg {
+  origin: string;
+  destination: string;
+  /** Marketing carrier code, e.g. "BR". */
+  carrier: string;
+  flightNumber: string;
+  /** Local departure time as the airline stated it, e.g. "2026-10-15 01:10". */
+  departAt?: string;
+}
+
 export interface AwardOffer {
   /** SearchProvider id that observed this, e.g. "seats-aero". */
   provider: string;
@@ -64,6 +83,11 @@ export interface AwardOffer {
   remainingSeats: number;
   direct: boolean;
   airlines: string[];
+  /**
+   * The legs actually flown, in order, when the provider reported them. Absent
+   * at calendar fidelity, where the airline has stated a price and nothing else.
+   */
+  legs?: FlightLeg[];
   /** When the provider last verified this, if it reports freshness. */
   providerLastSeen?: Date;
 

@@ -11,20 +11,45 @@
 
 import type { AwardOffer } from '../search/model.js';
 import { isSaverFare } from '../search/fares.js';
-import { MILEAGE_NOISE, SCARCE_SEATS } from './classify.js';
+import { MILEAGE_NOISE, SCARCE_SEATS, signatureOf } from './classify.js';
 import type { NotifiedBest } from './store.js';
+
+/** Stands for "however many"; nobody books nine connections. */
+export const NO_STOP_LIMIT = 9;
 
 export interface InterestFilter {
   directOnly: boolean;
+  maxStops?: number;
   saverOnly: boolean;
 }
 
 export { isSaverFare };
 
+/**
+ * How many connections an offer has, or undefined when nobody has established
+ * it. A calendar row knows a date and a price; an itinerary from a provider
+ * that does not report legs at least knows whether it was non-stop.
+ */
+function stopsOf(offer: AwardOffer): number | undefined {
+  if (offer.legs !== undefined && offer.legs.length > 0) return offer.legs.length - 1;
+  return offer.direct ? 0 : undefined;
+}
+
 /** Whether this offer passes the user's reporting filters. */
 export function isOfInterest(offer: AwardOffer, filter: InterestFilter): boolean {
   if (filter.directOnly && !offer.direct) return false;
   if (filter.saverOnly && !isSaverFare(offer.fareLabel)) return false;
+
+  // Only rejected on a count someone actually established. An unchecked
+  // calendar price is not evidence of too many connections, and suppressing it
+  // would mean silence on a saver date whose drill-down failed — the same
+  // silent miss that lost October's only non-stop once already. It arrives
+  // labelled as unverified, and the itinerary that follows carries the truth.
+  const limit = filter.maxStops;
+  if (limit !== undefined) {
+    const stops = stopsOf(offer);
+    if (stops !== undefined && stops > limit) return false;
+  }
   return true;
 }
 
@@ -61,6 +86,16 @@ export function worthReporting(offer: AwardOffer, best: NotifiedBest | undefined
   // saying once even at an unchanged price — and only once, since the email
   // that says it makes this false from then on.
   if (offer.fidelity === 'itinerary' && !best.detailed) return true;
+
+  // Different flights, even at an identical price. `classify` already calls
+  // this news, but the price-and-seats test below would then throw it away and
+  // the reader would keep believing in an itinerary that no longer exists —
+  // which matters most on a route with no non-stop, where a single connection
+  // through Beijing and a three-hop via Manila cost the same 110,000 miles.
+  const routing = signatureOf(offer.legs);
+  if (routing !== null && best.routings.length > 0 && !best.routings.includes(routing)) {
+    return true;
+  }
 
   if (best.mileage !== null && offer.mileageCost < best.mileage - MILEAGE_NOISE) return true;
   if (best.seats !== null && best.seats < SCARCE_SEATS && offer.remainingSeats > best.seats) {

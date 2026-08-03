@@ -95,6 +95,7 @@ export const preferencesUpdateSchema = z
     minScore,
     cooldownHours,
     directOnly: z.boolean(),
+    maxStops: z.number().int().min(0).max(9),
     saverOnly: z.boolean(),
   })
   .partial()
@@ -120,6 +121,7 @@ const jobOverrides = {
   cooldownHours: cooldownHours.nullable().optional(),
   // Nullable because null means "inherit", which is not the same as false.
   directOnly: z.boolean().nullable().optional(),
+  maxStops: z.number().int().min(0).max(9).nullable().optional(),
   saverOnly: z.boolean().nullable().optional(),
 };
 

@@ -58,6 +58,7 @@ export function resolveSearchJob(job: SearchJob, preferences: Preferences): Reso
     minScore: pick('minScore', job.minScore, preferences.minScore),
     cooldownHours: pick('cooldownHours', job.cooldownHours, preferences.cooldownHours),
     directOnly: pick('directOnly', job.directOnly, preferences.directOnly),
+    maxStops: pick('maxStops', job.maxStops, preferences.maxStops),
     saverOnly: pick('saverOnly', job.saverOnly, preferences.saverOnly),
     lastRunAt: job.lastRunAt,
     inherited,

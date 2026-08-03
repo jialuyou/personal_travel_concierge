@@ -312,8 +312,8 @@ export abstract class BrowserAwardProvider implements SearchProvider {
     // Tracked so that "found nothing" and "could not look" stay distinguishable
     // at the end. Reporting a blocked scrape as an empty result is how a
     // monitor goes quiet without anyone noticing.
-    let sweeps = 0;
-    let sweepFailures = 0;
+    let attempts = 0;
+    let attemptFailures = 0;
     let lastFailure: unknown;
     const problems: string[] = [];
 
@@ -334,14 +334,50 @@ export abstract class BrowserAwardProvider implements SearchProvider {
     for (const window of windows) {
       if (aborted(signal) || callsUsed >= this.#maxLoads) break;
 
+      // A window covering one day is asked about directly, and this is not
+      // merely an optimisation that saves a page load.
+      //
+      // The calendar is the only thing that nominates dates to detail, so a
+      // route the airline's month view does not cover cannot produce a single
+      // itinerary fetch however much award space it has. United's award
+      // calendar prices SFO–PEK and reports nothing at all for SFO–SHE — no
+      // error, thirty-five days, every fare zero — while asking it about one
+      // date returns real partner space on the same route. Sweeping first
+      // would search a month to learn nothing and then decline to look.
+      if (window.startDate === window.endDate) {
+        attempts += 1;
+        try {
+          if (callsUsed > 0) await sleep(this.#delayMs);
+          offers.push(
+            ...(await this.#detail(
+              { origin: window.origin, destination: window.destination, date: window.startDate },
+              query.cabins,
+            )),
+          );
+          consecutiveFailures = 0;
+        } catch (error: unknown) {
+          attemptFailures += 1;
+          lastFailure = error;
+          this.log.warn({ provider: this.id, window, err: error }, 'single-date search failed');
+          problems.push(
+            `could not read itineraries for ${window.origin}–${window.destination} on ` +
+              `${window.startDate}: ${describe(error)}`,
+          );
+          await guard();
+        } finally {
+          callsUsed += 1;
+        }
+        continue;
+      }
+
       let days: AwardCalendarDay[] = [];
-      sweeps += 1;
+      attempts += 1;
       try {
         if (callsUsed > 0) await sleep(this.#delayMs);
         days = await this.#sweep(window, query.cabins);
         consecutiveFailures = 0;
       } catch (error: unknown) {
-        sweepFailures += 1;
+        attemptFailures += 1;
         lastFailure = error;
         this.log.warn({ provider: this.id, window, err: error }, 'calendar sweep failed');
         await guard();
@@ -404,14 +440,11 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       }
     }
 
-    // Every sweep failed and nothing was collected: this provider did not
+    // Every attempt failed and nothing was collected: this provider did not
     // search, and saying so lets the run record why rather than reporting a
     // successful search that happened to find nothing.
-    if (offers.length === 0 && sweeps > 0 && sweepFailures === sweeps) {
-      throw new ProviderUnavailableError(
-        this.id,
-        `every calendar sweep failed: ${describe(lastFailure)}`,
-      );
+    if (offers.length === 0 && attempts > 0 && attemptFailures === attempts) {
+      throw new ProviderUnavailableError(this.id, `every search failed: ${describe(lastFailure)}`);
     }
 
     return { offers, callsUsed, problems };

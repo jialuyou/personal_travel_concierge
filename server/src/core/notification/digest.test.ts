@@ -21,6 +21,7 @@ function change(overrides: Partial<ChangeDetailRow> = {}): ChangeDetailRow {
     remainingSeats: 2,
     direct: true,
     airlines: ['NH'],
+    legs: null,
     fidelity: 'itinerary',
     fareLabel: null,
     ...overrides,

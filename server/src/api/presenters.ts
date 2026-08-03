@@ -21,6 +21,7 @@ export interface PreferencesResource {
   minScore: number;
   cooldownHours: number;
   directOnly: boolean;
+  maxStops: number;
   saverOnly: boolean;
   updatedAt: string;
 }
@@ -36,6 +37,7 @@ export function presentPreferences(preferences: Preferences): PreferencesResourc
     minScore: preferences.minScore,
     cooldownHours: preferences.cooldownHours,
     directOnly: preferences.directOnly,
+    maxStops: preferences.maxStops,
     saverOnly: preferences.saverOnly,
     updatedAt: preferences.updatedAt.toISOString(),
   };
@@ -63,6 +65,7 @@ export interface SearchJobResource {
     minScore: number | null;
     cooldownHours: number | null;
     directOnly: boolean | null;
+    maxStops: number | null;
     saverOnly: boolean | null;
   };
   effective: {
@@ -75,6 +78,7 @@ export interface SearchJobResource {
     minScore: number;
     cooldownHours: number;
     directOnly: boolean;
+    maxStops: number;
     saverOnly: boolean;
   };
   inherited: InheritableField[];
@@ -102,6 +106,7 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       minScore: job.minScore,
       cooldownHours: job.cooldownHours,
       directOnly: job.directOnly,
+      maxStops: job.maxStops,
       saverOnly: job.saverOnly,
     },
     effective: {
@@ -114,6 +119,7 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       minScore: resolved.minScore,
       cooldownHours: resolved.cooldownHours,
       directOnly: resolved.directOnly,
+      maxStops: resolved.maxStops,
       saverOnly: resolved.saverOnly,
     },
     inherited: resolved.inherited,

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { AwardCalendarDay } from '../../model.js';
-import { datesWorthDetailing, monthWindowsOf, windowsOf } from './provider.js';
+import type { Page } from 'playwright';
+import type { AwardCalendarDay, AwardOffer, AwardSearchQuery } from '../../model.js';
+import { createLogger } from '../../../../logger.js';
+import type { BrowserSession } from './session.js';
+import {
+  BrowserAwardProvider,
+  datesWorthDetailing,
+  monthWindowsOf,
+  windowsOf,
+  type Leg,
+  type RouteWindow,
+} from './provider.js';
 
 const query = {
   origins: ['SFO'],
@@ -93,6 +103,136 @@ describe('monthWindowsOf', () => {
       destinations: ['PEK', 'PVG'],
     });
     expect(windows).toHaveLength(3);
+  });
+});
+
+/**
+ * Enough of a browser to run `search()` against: a page whose every awaited
+ * response is the payload the test handed it, and a session that hands out that
+ * page. The parsers are stubs, so what these tests are about is which requests
+ * the provider decides to make — the one thing no unit test of a pure helper
+ * can reach.
+ */
+class StubProvider extends BrowserAwardProvider {
+  readonly id = 'stub';
+  readonly displayName = 'Stub';
+  protected readonly program = 'stub';
+
+  readonly swept: RouteWindow[] = [];
+  readonly detailed: Leg[] = [];
+  calendarDays: AwardCalendarDay[] = [];
+  itineraries: AwardOffer[] = [];
+  detailFails = false;
+
+  constructor(overrides: { calendarDays?: AwardCalendarDay[]; itineraries?: AwardOffer[] } = {}) {
+    const page = {
+      waitForResponse: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    } as unknown as Page;
+    super({
+      session: {
+        withPage: <T>(fn: (page: Page) => Promise<T>): Promise<T> => fn(page),
+        recycle: (): Promise<void> => Promise.resolve(),
+      } as unknown as BrowserSession,
+      log: createLogger('silent', false),
+      delayMs: 0,
+    });
+    this.calendarDays = overrides.calendarDays ?? [];
+    this.itineraries = overrides.itineraries ?? [];
+  }
+
+  protected openCalendar(_page: Page, window: RouteWindow): Promise<void> {
+    this.swept.push(window);
+    return Promise.resolve();
+  }
+  protected matchesCalendar(): boolean {
+    return true;
+  }
+  protected parseCalendar(): AwardCalendarDay[] {
+    return this.calendarDays;
+  }
+
+  protected openDetail(_page: Page, leg: Leg): Promise<void> {
+    if (this.detailFails) return Promise.reject(new Error('timeout'));
+    this.detailed.push(leg);
+    return Promise.resolve();
+  }
+  protected matchesDetail(): boolean {
+    return true;
+  }
+  protected parseDetail(): AwardOffer[] {
+    return this.itineraries;
+  }
+}
+
+const offer = (flightDate: string): AwardOffer => ({
+  provider: 'stub',
+  program: 'stub',
+  origin: 'SFO',
+  destination: 'SHE',
+  flightDate,
+  cabin: 'J',
+  mileageCost: 90_000,
+  taxesCents: 560,
+  remainingSeats: 2,
+  direct: false,
+  airlines: ['UA'],
+  fidelity: 'itinerary',
+  fareLabel: 'Saver',
+});
+
+describe('BrowserAwardProvider.search', () => {
+  const oneDay: AwardSearchQuery = {
+    origins: ['SFO'],
+    destinations: ['SHE'],
+    cabins: ['J'],
+    programs: [],
+    startDate: '2026-10-21',
+    endDate: '2026-10-21',
+  };
+
+  /**
+   * The reason this branch exists. United's award calendar prices SFO–PEK and
+   * reports nothing whatsoever for SFO–SHE, while asking it about a single date
+   * returns real partner space. Since the calendar is what nominates dates to
+   * detail, sweeping first on such a route searches a month to learn nothing
+   * and then declines to look at the day actually being asked about.
+   */
+  it('asks about a single-date window directly, without sweeping a calendar', async () => {
+    const provider = new StubProvider({ itineraries: [offer('2026-10-21')] });
+
+    const result = await provider.search(oneDay);
+
+    expect(provider.swept).toEqual([]);
+    expect(provider.detailed).toEqual([
+      { origin: 'SFO', destination: 'SHE', date: '2026-10-21' },
+    ]);
+    expect(result.offers).toHaveLength(1);
+    expect(result.callsUsed).toBe(1);
+  });
+
+  it('still sweeps the calendar first when a window spans more than a day', async () => {
+    const provider = new StubProvider({
+      calendarDays: [
+        { origin: 'SFO', destination: 'SHE', date: '2026-10-21', cabin: 'J', mileageCost: 90_000, taxesCents: 560 },
+      ],
+    });
+
+    await provider.search({ ...oneDay, endDate: '2026-10-31' });
+
+    expect(provider.swept).toHaveLength(1);
+    expect(provider.detailed.map((leg) => leg.date)).toEqual(['2026-10-21']);
+  });
+
+  /**
+   * A date that could not be read is not a date with nothing on it, and on a
+   * route reached only by single-date searches there is no calendar price left
+   * behind to hint otherwise.
+   */
+  it('reports a failed single-date search rather than calling the day empty', async () => {
+    const provider = new StubProvider();
+    provider.detailFails = true;
+
+    await expect(provider.search(oneDay)).rejects.toThrow(/every search failed/);
   });
 });
 

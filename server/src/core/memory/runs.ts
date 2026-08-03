@@ -125,6 +125,7 @@ export class RunReader {
         remainingSeats: offers.remainingSeats,
         direct: offers.direct,
         airlines: offers.airlines,
+        legs: offers.legs,
         fidelity: offers.fidelity,
         fareLabel: offers.fareLabel,
       })

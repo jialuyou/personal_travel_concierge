@@ -26,9 +26,20 @@ import {
 } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { offerChanges, offers } from '../../db/schema.js';
-import type { AwardOffer, AwardSearchQuery, Cabin, OfferFidelity } from '../search/model.js';
+import type {
+  AwardOffer,
+  AwardSearchQuery,
+  Cabin,
+  FlightLeg,
+  OfferFidelity,
+} from '../search/model.js';
 import type { ChangeKind } from './classify.js';
-import { classifyChanges, type DetectedChange, type KnownOffer } from './classify.js';
+import {
+  classifyChanges,
+  signatureOf,
+  type DetectedChange,
+  type KnownOffer,
+} from './classify.js';
 import { dedupeOffers, fingerprintOf } from './fingerprint.js';
 
 export interface RecordedChange extends DetectedChange {
@@ -57,6 +68,12 @@ export interface NotifiedBest {
    * an email built from one leaves the reader's actual question open.
    */
   detailed: boolean;
+  /**
+   * Every routing already described, as leg signatures. An award that keeps its
+   * price but changes its flights is a different proposition, and the reader
+   * was told about the old one.
+   */
+  routings: string[];
 }
 
 /** A change with the offer it describes, ready to render. */
@@ -78,6 +95,7 @@ export interface ChangeDetailRow {
   remainingSeats: number;
   direct: boolean;
   airlines: string[];
+  legs: FlightLeg[] | null;
   fidelity: OfferFidelity;
   fareLabel: string | null;
 }
@@ -127,6 +145,7 @@ export class DetectionStore {
         remainingSeats: offers.remainingSeats,
         disappearedAt: offers.disappearedAt,
         fidelity: offers.fidelity,
+        legs: offers.legs,
       })
       .from(offers)
       .where(and(inArray(offers.provider, [...providerIds]), or(...scopes)));
@@ -185,6 +204,7 @@ export class DetectionStore {
           newSeats: change.newSeats,
           // Absent for a withdrawal, where nothing was observed to have one.
           fidelity: observed.get(change.fingerprint)?.fidelity ?? null,
+          routing: signatureOf(observed.get(change.fingerprint)?.legs),
           detectedAt: input.now,
         })),
       )
@@ -229,6 +249,7 @@ export class DetectionStore {
       remainingSeats: offer.remainingSeats,
       direct: offer.direct,
       airlines: offer.airlines,
+      legs: offer.legs ?? null,
       fidelity: offer.fidelity ?? 'itinerary',
       fareLabel: offer.fareLabel ?? null,
       providerLastSeen: offer.providerLastSeen ?? null,
@@ -249,6 +270,7 @@ export class DetectionStore {
           remainingSeats: sqlExcluded('remaining_seats'),
           direct: sqlExcluded('direct'),
           airlines: sqlExcluded('airlines'),
+          legs: sqlExcluded('legs'),
           fidelity: sqlExcluded('fidelity'),
           fareLabel: sqlExcluded('fare_label'),
           providerRecordId: sqlExcluded('provider_record_id'),
@@ -301,6 +323,9 @@ export class DetectionStore {
         mileage: min(offerChanges.newMileage),
         seats: max(offerChanges.newSeats),
         detailed: sql<boolean>`bool_or(${offerChanges.fidelity} = 'itinerary')`,
+        routings: sql<
+          string[] | null
+        >`array_remove(array_agg(distinct ${offerChanges.routing}), null)`,
       })
       .from(offerChanges)
       .where(
@@ -325,6 +350,7 @@ export class DetectionStore {
           // detailed, so an award emailed before this existed is not emailed
           // again on the strength of a question we cannot answer.
           detailed: row.detailed ?? true,
+          routings: row.routings ?? [],
         },
       ]),
     );
@@ -360,6 +386,7 @@ export class DetectionStore {
         remainingSeats: offers.remainingSeats,
         direct: offers.direct,
         airlines: offers.airlines,
+        legs: offers.legs,
         fidelity: offers.fidelity,
         fareLabel: offers.fareLabel,
       })

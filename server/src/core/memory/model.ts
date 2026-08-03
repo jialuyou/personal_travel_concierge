@@ -34,6 +34,13 @@ export interface Preferences {
   cooldownHours: number;
   /** Report only non-stop flights. Filters notifications, not the search. */
   directOnly: boolean;
+  /**
+   * The most connections worth hearing about. `NO_STOP_LIMIT` means no limit —
+   * a sentinel rather than null because preferences are the fallback layer and
+   * cannot themselves be unset. Only applied where the stop count is actually
+   * known; see `isOfInterest`.
+   */
+  maxStops: number;
   /** Report only awards the airline labels saver-level. */
   saverOnly: boolean;
   updatedAt: Date;
@@ -60,6 +67,7 @@ export interface SearchJob {
   minScore: number | null;
   cooldownHours: number | null;
   directOnly: boolean | null;
+  maxStops: number | null;
   saverOnly: boolean | null;
   lastRunAt: Date | null;
   createdAt: Date;
@@ -79,6 +87,7 @@ export const INHERITABLE_FIELDS = [
   'minScore',
   'cooldownHours',
   'directOnly',
+  'maxStops',
   'saverOnly',
 ] as const;
 
@@ -103,6 +112,7 @@ export interface ResolvedSearchJob {
   minScore: number;
   cooldownHours: number;
   directOnly: boolean;
+  maxStops: number;
   saverOnly: boolean;
   lastRunAt: Date | null;
   /** Fields that came from preferences, so clients can label them as such. */
@@ -133,6 +143,7 @@ export interface SearchJobInput {
   minScore?: number | null | undefined;
   cooldownHours?: number | null | undefined;
   directOnly?: boolean | null | undefined;
+  maxStops?: number | null | undefined;
   saverOnly?: boolean | null | undefined;
 }
 

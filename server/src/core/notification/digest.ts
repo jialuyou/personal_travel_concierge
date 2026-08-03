@@ -74,6 +74,29 @@ function detailLine(change: ChangeDetailRow): string {
   return parts.join(' · ');
 }
 
+/**
+ * "SFO–PVG–SHE · BR 17, BR 707" — which flights, not just which endpoints.
+ *
+ * Two awards between the same cities on the same day at the same price can be
+ * a single connection through Shanghai or three hops via Taipei and Guangzhou,
+ * and the difference decides whether the trip is worth booking.
+ */
+function routingLine(change: ChangeDetailRow): string | null {
+  const legs = change.legs ?? [];
+  if (legs.length === 0) return null;
+
+  const path = [legs[0]?.origin ?? change.origin, ...legs.map((leg) => leg.destination)];
+  const flights = legs
+    .map((leg) => `${leg.carrier} ${leg.flightNumber}`.trim())
+    .filter((flight) => flight !== '');
+
+  const depart = legs[0]?.departAt;
+  const parts = [path.join('–')];
+  if (flights.length > 0) parts.push(flights.join(', '));
+  if (depart !== undefined) parts.push(`departs ${depart.slice(11) === '' ? depart : depart.slice(11)}`);
+  return parts.join(' · ');
+}
+
 function movementLine(change: ChangeDetailRow): string | null {
   if (change.kind === 'cheaper' && change.previousMileage !== null) {
     // Measured against the price printed above, not against the change row's
@@ -94,11 +117,25 @@ function ordered(changes: readonly ChangeDetailRow[]): ChangeDetailRow[] {
   return [...changes].sort((a, b) => a.mileageCost - b.mileageCost);
 }
 
+/**
+ * "SFO–PVG–SHE" where the routing is known, "SFO–SHE" where it is not.
+ *
+ * Put in the subject because on a route with no non-stop, the routing is the
+ * decision: one connection through Shanghai is a trip worth booking and three
+ * hops via Manila and Shenzhen is not, and at 110,000 miles each the price says
+ * nothing about which arrived.
+ */
+function pathOf(change: ChangeDetailRow): string {
+  const legs = change.legs ?? [];
+  if (legs.length === 0) return `${change.origin}–${change.destination}`;
+  return [legs[0]?.origin ?? change.origin, ...legs.map((leg) => leg.destination)].join('–');
+}
+
 export function subjectFor(changes: readonly ChangeDetailRow[]): string {
   const best = ordered(changes)[0];
   if (best === undefined) return 'Award search: nothing new';
 
-  const lead = `${best.origin}–${best.destination} ${CABIN_NAMES[best.cabin]} from ${formatMiles(best.mileageCost)}`;
+  const lead = `${pathOf(best)} ${CABIN_NAMES[best.cabin]} from ${formatMiles(best.mileageCost)}`;
   const others = changes.length - 1;
   return others > 0 ? `${lead} (+${others} more)` : lead;
 }
@@ -126,6 +163,8 @@ export function composeDigest(
   for (const change of sorted) {
     lines.push(`${KIND_LABELS[change.kind] ?? change.kind.toUpperCase()}  ${headline(change)}`);
     lines.push(`    ${detailLine(change)}`);
+    const routing = routingLine(change);
+    if (routing !== null) lines.push(`    ${routing}`);
     const movement = movementLine(change);
     if (movement !== null) lines.push(`    ${movement}`);
     lines.push(`    seen via ${change.provider} · book with ${change.program}`);

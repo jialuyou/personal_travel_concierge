@@ -65,6 +65,47 @@ describe('isOfInterest', () => {
     expect(isOfInterest(offer({ direct: false }), filter)).toBe(false);
   });
 
+  /**
+   * SFO to Shenyang, where United sells no non-stop at all. The month's saver
+   * space came back as one stop through Beijing and as three hops via Manila
+   * and Shenzhen at the identical 110,000 miles, and only the first is a trip.
+   */
+  describe('a cap on connections', () => {
+    const leg = (origin: string, destination: string) => ({
+      origin,
+      destination,
+      carrier: 'UA',
+      flightNumber: '1',
+    });
+
+    it('keeps a single connection and drops the three-hop at the same price', () => {
+      const filter = { ...OFF, maxStops: 1 };
+      const viaBeijing = offer({ direct: false, legs: [leg('SFO', 'PEK'), leg('PEK', 'SHE')] });
+      const viaManila = offer({
+        direct: false,
+        legs: [leg('SFO', 'MNL'), leg('MNL', 'SZX'), leg('SZX', 'SHE')],
+      });
+
+      expect(isOfInterest(viaBeijing, filter)).toBe(true);
+      expect(isOfInterest(viaManila, filter)).toBe(false);
+    });
+
+    /**
+     * A calendar row is a price and nothing else. Rejecting it for a stop count
+     * nobody has established would mean silence on a saver date whose
+     * drill-down failed — which has already cost one October non-stop.
+     */
+    it('does not reject a price whose routing was never checked', () => {
+      const unchecked = offer({ direct: false, fidelity: 'calendar' });
+      expect(isOfInterest(unchecked, { ...OFF, maxStops: 0 })).toBe(true);
+    });
+
+    it('still defers to non-stop-only when that is what was asked', () => {
+      const filter = { directOnly: true, saverOnly: false, maxStops: 1 };
+      expect(isOfInterest(offer({ direct: false, legs: [leg('SFO', 'PEK')] }), filter)).toBe(false);
+    });
+  });
+
   it('drops standard pricing when only saver fares were asked for', () => {
     const filter = { ...OFF, saverOnly: true };
     expect(isOfInterest(offer({ fareLabel: 'Saver Award' }), filter)).toBe(true);
@@ -111,8 +152,45 @@ describe('worthReporting', () => {
    * about price or seats is only about price or seats.
    */
   function emailed(overrides: Partial<NotifiedBest> = {}): NotifiedBest {
-    return { mileage: 100_000, seats: 2, detailed: true, ...overrides };
+    return { mileage: 100_000, seats: 2, detailed: true, routings: [], ...overrides };
   }
+
+  /**
+   * The gap this closes: `classify` calls a rerouting news, and this used to
+   * throw it away for being the same price. On SFO–SHE, where nothing flies
+   * non-stop, the old email would go on describing a one-stop through Beijing
+   * long after the seat had become three hops via Manila at the same 110,000.
+   */
+  describe('when the flights change under an unchanged price', () => {
+    const viaBeijing = [
+      { origin: 'SFO', destination: 'PEK', carrier: 'UA', flightNumber: '888' },
+      { origin: 'PEK', destination: 'SHE', carrier: 'CA', flightNumber: '1651' },
+    ];
+    const signature = 'SFO-PEK:UA888@|PEK-SHE:CA1651@';
+
+    it('reports a routing no earlier email described', () => {
+      const rerouted = offer({
+        mileageCost: 100_000,
+        legs: [
+          { origin: 'SFO', destination: 'MNL', carrier: 'UA', flightNumber: '809' },
+          { origin: 'MNL', destination: 'SZX', carrier: 'ZH', flightNumber: '206' },
+          { origin: 'SZX', destination: 'SHE', carrier: 'ZH', flightNumber: '9601' },
+        ],
+      });
+      expect(worthReporting(rerouted, emailed({ routings: [signature] }))).toBe(true);
+    });
+
+    it('stays quiet about the routing it already sent', () => {
+      const same = offer({ mileageCost: 100_000, legs: viaBeijing });
+      expect(worthReporting(same, emailed({ routings: [signature] }))).toBe(false);
+    });
+
+    /** Nothing to compare against, so the price test decides as it always did. */
+    it('does not report on routing when no earlier email named one', () => {
+      const priced = offer({ mileageCost: 100_000, legs: viaBeijing });
+      expect(worthReporting(priced, emailed({ routings: [] }))).toBe(false);
+    });
+  });
 
   it('reports an award never described before', () => {
     expect(worthReporting(offer(), undefined)).toBe(true);

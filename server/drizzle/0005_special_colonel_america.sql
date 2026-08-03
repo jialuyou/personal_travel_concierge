@@ -1,0 +1,1 @@
+ALTER TABLE "offer_changes" ADD COLUMN "routing" text;

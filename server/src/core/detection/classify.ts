@@ -11,7 +11,7 @@
  * one run — are all easier to pin down in a test than against a database.
  */
 
-import type { AwardOffer, OfferFidelity } from '../search/model.js';
+import type { AwardOffer, FlightLeg, OfferFidelity } from '../search/model.js';
 
 export type ChangeKind = 'new' | 'cheaper' | 'more_seats' | 'better_cabin' | 'gone';
 
@@ -24,6 +24,22 @@ export interface KnownOffer {
   disappearedAt: Date | null;
   /** How much was actually known about it, which decides what a repeat means. */
   fidelity: OfferFidelity;
+  /** The legs last recorded, used to notice the flights themselves changing. */
+  legs?: FlightLeg[] | null;
+}
+
+/**
+ * The flights an itinerary is made of, as a comparable string:
+ * "SFO-TPE:BR17@2026-10-15 01:10|TPE-CAN:BR707@...".
+ *
+ * Times are included because a rebooked departure is a different proposition to
+ * anyone arranging the rest of a trip around it, even at an identical price.
+ */
+export function signatureOf(legs: readonly FlightLeg[] | null | undefined): string | null {
+  if (legs === null || legs === undefined || legs.length === 0) return null;
+  return legs
+    .map((leg) => `${leg.origin}-${leg.destination}:${leg.carrier}${leg.flightNumber}@${leg.departAt ?? ''}`)
+    .join('|');
 }
 
 export interface DetectedChange {
@@ -122,6 +138,19 @@ export function classifyChanges(input: ClassifyInput): DetectedChange[] {
     // measures against what was last emailed, so an award already described at
     // this price stays quiet.
     if (known.fidelity === 'calendar' && offer.fidelity === 'itinerary') {
+      changes.push({ ...base, kind: 'new' });
+      continue;
+    }
+
+    // A different flight is a different award, even at the same price. An
+    // offer is identified by route, date and cabin, so a saver seat that moves
+    // from a single connection through Shanghai to three hops via Taipei and
+    // Guangzhou would otherwise look like the one already reported, and the
+    // reader would never learn that what they were told about no longer
+    // exists.
+    const previous = signatureOf(known.legs);
+    const current = signatureOf(offer.legs);
+    if (previous !== null && current !== null && previous !== current) {
       changes.push({ ...base, kind: 'new' });
       continue;
     }

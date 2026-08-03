@@ -274,7 +274,11 @@ export class AwardSearchAgent {
     runId: string,
     changes: readonly RecordedChange[],
   ): Promise<string[]> {
-    const filter = { directOnly: job.directOnly, saverOnly: job.saverOnly };
+    const filter = {
+      directOnly: job.directOnly,
+      maxStops: job.maxStops,
+      saverOnly: job.saverOnly,
+    };
     // Carried as a pair rather than filtered in place, so that the offer a
     // change describes is a value the rest of this method has rather than one
     // it has to assert. A notifiable change always has an observed offer; the

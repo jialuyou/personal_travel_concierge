@@ -46,6 +46,7 @@ function toPreferences(row: PreferenceRow): Preferences {
     minScore: row.minScore,
     cooldownHours: row.cooldownHours,
     directOnly: row.directOnly,
+    maxStops: row.maxStops,
     saverOnly: row.saverOnly,
     updatedAt: row.updatedAt,
   };
@@ -68,6 +69,7 @@ function toSearchJob(row: SearchJobRow): SearchJob {
     minScore: row.minScore,
     cooldownHours: row.cooldownHours,
     directOnly: row.directOnly,
+    maxStops: row.maxStops,
     saverOnly: row.saverOnly,
     lastRunAt: row.lastRunAt,
     createdAt: row.createdAt,
@@ -154,6 +156,7 @@ export class MemoryRepository {
       minScore: input.minScore,
       cooldownHours: input.cooldownHours,
       directOnly: input.directOnly,
+      maxStops: input.maxStops,
       saverOnly: input.saverOnly,
     });
 

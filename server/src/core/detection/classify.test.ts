@@ -137,6 +137,49 @@ describe('classifyChanges', () => {
     expect(changes[0]?.kind).toBe('new');
   });
 
+  describe('when the flights themselves change', () => {
+    const viaShanghai = [
+      { origin: 'SFO', destination: 'PVG', carrier: 'MU', flightNumber: '858', departAt: '2026-10-22 12:00' },
+      { origin: 'PVG', destination: 'SHE', carrier: 'MU', flightNumber: '5615', departAt: '2026-10-23 09:00' },
+    ];
+
+    it('reports a saver seat that has moved to a different routing at the same price', () => {
+      const changes = scenario(
+        [
+          offer({
+            mileageCost: 110_000,
+            legs: [
+              { origin: 'SFO', destination: 'TPE', carrier: 'BR', flightNumber: '17' },
+              { origin: 'TPE', destination: 'CAN', carrier: 'BR', flightNumber: '707' },
+              { origin: 'CAN', destination: 'SHE', carrier: 'ZH', flightNumber: '9651' },
+            ],
+          }),
+        ],
+        [known({ mileageCost: 110_000, legs: viaShanghai })],
+      );
+      expect(changes[0]?.kind).toBe('new');
+    });
+
+    it('reports a departure time that has moved, on the same flights', () => {
+      const rescheduled = viaShanghai.map((leg, index) =>
+        index === 0 ? { ...leg, departAt: '2026-10-22 18:40' } : leg,
+      );
+      const changes = scenario([offer({ legs: rescheduled })], [known({ legs: viaShanghai })]);
+      expect(changes[0]?.kind).toBe('new');
+    });
+
+    it('stays quiet when it is the same flights at the same times', () => {
+      const changes = scenario([offer({ legs: viaShanghai })], [known({ legs: viaShanghai })]);
+      expect(changes).toEqual([]);
+    });
+
+    /** A calendar row has no flights, so nothing can be concluded from it. */
+    it('does not call it a change when one side has no routing at all', () => {
+      const changes = scenario([offer({ legs: viaShanghai })], [known({ legs: null })]);
+      expect(changes).toEqual([]);
+    });
+  });
+
   it('does not repeat that once the itinerary is what is on record', () => {
     const changes = scenario(
       [offer({ mileageCost: 100_000, fidelity: 'itinerary' })],

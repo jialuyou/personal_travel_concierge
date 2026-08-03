@@ -16,7 +16,7 @@
  * this can be checked against what the site returns today.
  */
 
-import type { AwardCalendarDay, AwardOffer, Cabin } from '../../model.js';
+import type { AwardCalendarDay, AwardOffer, Cabin, FlightLeg } from '../../model.js';
 import {
   toCalendarDays,
   toDate,
@@ -66,17 +66,52 @@ function priceOf(prices: unknown[]): { miles?: number; taxes?: number } {
   return result;
 }
 
-function carriersOf(flight: Record<string, unknown>): string[] {
-  const codes = new Set<string>();
+/**
+ * The legs of one itinerary, in order.
+ *
+ * United does not describe a journey as a list of segments. The `Flight` object
+ * *is* the first leg — its own `Origin`, `Destination`, carrier and number — and
+ * `Connections` holds the rest. Read as though it described the whole journey,
+ * `Destination` is the first connecting airport, which is how a search for
+ * Shenyang came to record awards to Hong Kong and Manila and mail them out.
+ */
+function legsOf(flight: Record<string, unknown>): FlightLeg[] {
+  const legs: FlightLeg[] = [];
 
+  const add = (record: Record<string, unknown>): void => {
+    const origin = asString(firstOf(record, 'Origin', 'origin'));
+    const destination = asString(firstOf(record, 'Destination', 'destination'));
+    if (origin === undefined || destination === undefined) return;
+
+    const carrier = asString(firstOf(record, 'MarketingCarrier', 'OperatingCarrier'));
+    // United sends the number bare (17) on some payloads and quoted ("017") on
+    // others.
+    const raw = firstOf(record, 'FlightNumber', 'flightNumber');
+    const number = asString(raw) ?? asNumber(raw)?.toString();
+    const departAt = asString(firstOf(record, 'DepartDateTime', 'departDateTime'));
+
+    legs.push({
+      origin: origin.toUpperCase(),
+      destination: destination.toUpperCase(),
+      carrier: carrier?.toUpperCase() ?? 'UA',
+      flightNumber: number ?? '',
+      ...(departAt === undefined ? {} : { departAt }),
+    });
+  };
+
+  add(flight);
+  for (const entry of asArray(firstOf(flight, 'Connections', 'connections', 'Segments'))) {
+    const record = asRecord(entry);
+    if (record !== null) add(record);
+  }
+  return legs;
+}
+
+function carriersOf(legs: readonly FlightLeg[], flight: Record<string, unknown>): string[] {
+  const codes = new Set(legs.map((leg) => leg.carrier));
+  // Kept as a fallback for a payload whose legs could not be read at all.
   for (const key of ['MarketingCarrier', 'OperatingCarrier', 'MarketingCarrierCode']) {
     const code = asString(flight[key]);
-    if (code !== undefined) codes.add(code.toUpperCase());
-  }
-  for (const leg of asArray(firstOf(flight, 'Connections', 'connections', 'Segments'))) {
-    const record = asRecord(leg);
-    if (record === null) continue;
-    const code = asString(firstOf(record, 'MarketingCarrier', 'OperatingCarrier'));
     if (code !== undefined) codes.add(code.toUpperCase());
   }
   return [...codes];
@@ -115,14 +150,18 @@ export function parseUnited(payload: unknown, options: DetailOptions = {}): Awar
       const flight = asRecord(flightEntry);
       if (flight === null) continue;
 
-      const origin = asString(firstOf(flight, 'Origin', 'origin')) ?? options.origin;
+      const legs = legsOf(flight);
+      const origin = legs[0]?.origin ?? asString(firstOf(flight, 'Origin', 'origin')) ?? options.origin;
+      // Where the journey actually ends, which is the last leg's destination.
       const destination =
-        asString(firstOf(flight, 'Destination', 'destination')) ?? options.destination;
+        legs.at(-1)?.destination ??
+        asString(firstOf(flight, 'Destination', 'destination')) ??
+        options.destination;
       const flightDate = toDate(firstOf(flight, 'DepartDateTime', 'departDateTime', 'DepartDate'));
       if (origin === undefined || destination === undefined || flightDate === undefined) continue;
 
       const stops = stopsOf(flight);
-      const airlines = carriersOf(flight);
+      const airlines = carriersOf(legs, flight);
 
       for (const productEntry of asArray(firstOf(flight, 'Products', 'products'))) {
         const product = asRecord(productEntry);
@@ -160,6 +199,7 @@ export function parseUnited(payload: unknown, options: DetailOptions = {}): Awar
           remainingSeats: seats !== undefined && seats > 0 ? Math.round(seats) : 1,
           direct: stops === 0,
           airlines: airlines.length > 0 ? airlines : ['UA'],
+          ...(legs.length > 0 ? { legs } : {}),
           fidelity: 'itinerary',
           ...(fareLabel === undefined ? {} : { fareLabel }),
           ...(mixedCabin ? { mixedCabin: true } : {}),
