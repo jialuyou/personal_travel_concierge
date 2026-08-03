@@ -1,4 +1,4 @@
-import type { AwardSearchQuery, AwardSearchResult } from './model.js';
+import type { AwardSearchQuery, AwardSearchResult, CashFareQuery, CashItinerary } from './model.js';
 
 /**
  * The seam that keeps the platform independent of any one award data source.
@@ -40,4 +40,20 @@ export class ProviderUnavailableError extends Error {
     super(message);
     this.name = 'ProviderUnavailableError';
   }
+}
+
+/**
+ * A provider that can also price a date in money.
+ *
+ * Optional, and asked for by feature rather than by name, because only United
+ * implements it and only for a narrow purpose: deciding whether the companion
+ * seat beside a business award can be bought.
+ */
+export interface CashFareSource {
+  cashItineraries(query: CashFareQuery): Promise<CashItinerary[]>;
+}
+
+export function asCashFareSource(provider: SearchProvider): CashFareSource | null {
+  const candidate = provider as Partial<CashFareSource>;
+  return typeof candidate.cashItineraries === 'function' ? (candidate as CashFareSource) : null;
 }

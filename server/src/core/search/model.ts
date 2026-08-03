@@ -63,6 +63,45 @@ export interface FlightLeg {
   flightNumber: string;
   /** Local departure time as the airline stated it, e.g. "2026-10-15 01:10". */
   departAt?: string;
+  /** Local arrival time, in the same form. */
+  arriveAt?: string;
+}
+
+/** A route, a date and a cabin, priced in money rather than miles. */
+export interface CashFareQuery {
+  origin: string;
+  destination: string;
+  date: string;
+  cabin: Cabin;
+}
+
+/**
+ * One buyable itinerary and what each cabin costs on it.
+ *
+ * Deliberately per-itinerary rather than a cheapest-on-the-route figure, which
+ * is the mistake this type exists to prevent. Asking "what does economy cost
+ * from SFO to Shenyang that day" answers $796 — the Juneyao routing through
+ * Shanghai leaving at 1:00 PM. The business award being considered was the
+ * 10:35 AM through Beijing, where economy is $1,980. Pairing the two numbers
+ * describes a trip that cannot be bought: two people on different aircraft.
+ */
+export interface CashItinerary {
+  origin: string;
+  destination: string;
+  /** Local departure time as shown, normalised to 24-hour "10:35". */
+  departAt: string;
+  arriveAt?: string;
+  stops: number;
+  /** Connecting airports in order, e.g. ["PEK"]. */
+  connections: string[];
+  prices: CashPrice[];
+}
+
+export interface CashPrice {
+  cabin: Cabin;
+  /** United's own name for the fare family, e.g. "United Economy". */
+  fareName: string;
+  priceCents: number;
 }
 
 export interface AwardOffer {

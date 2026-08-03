@@ -89,6 +89,9 @@ function legsOf(flight: Record<string, unknown>): FlightLeg[] {
     const raw = firstOf(record, 'FlightNumber', 'flightNumber');
     const number = asString(raw) ?? asNumber(raw)?.toString();
     const departAt = asString(firstOf(record, 'DepartDateTime', 'departDateTime'));
+    // United states a leg's arrival as its destination's local time; the
+    // `ArrivalDateTime` beside it is consistently null.
+    const arriveAt = asString(firstOf(record, 'DestinationDateTime', 'ArrivalDateTime'));
 
     legs.push({
       origin: origin.toUpperCase(),
@@ -96,6 +99,7 @@ function legsOf(flight: Record<string, unknown>): FlightLeg[] {
       carrier: carrier?.toUpperCase() ?? 'UA',
       flightNumber: number ?? '',
       ...(departAt === undefined ? {} : { departAt }),
+      ...(arriveAt === undefined ? {} : { arriveAt }),
     });
   };
 

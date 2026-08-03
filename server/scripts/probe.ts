@@ -16,6 +16,7 @@
  *   npm run probe -- united SFO PEK 2026-10-15
  *   npm run probe -- american SFO PEK 2026-10-21 --headless
  *   npm run probe -- united SFO PEK 2026-10-21 --days=30
+ *   npm run probe -- united SFO SHE 2026-10-01 --cash
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -71,7 +72,7 @@ async function main(): Promise<void> {
     date === undefined
   ) {
     console.error(
-      'usage: npm run probe -- <united|american> <ORIGIN> <DEST> <YYYY-MM-DD> [--days=N] [--headless]',
+      'usage: npm run probe -- <united|american> <ORIGIN> <DEST> <YYYY-MM-DD> [--days=N] [--cash] [--headless]',
     );
     process.exit(2);
   }
@@ -82,8 +83,14 @@ async function main(): Promise<void> {
   await mkdir(outputDir, { recursive: true });
 
   let saved = 0;
+  // Every response, whatever its type, so that a payload arriving somewhere
+  // unexpected can be found rather than guessed at. United prices cash fares
+  // through a different call than awards, and nothing in the JSON that was
+  // being recorded said so.
+  const seen: string[] = [];
   const record = (response: Response): void => {
     const type = response.headers()['content-type'] ?? '';
+    seen.push(`${response.status()} ${type.split(';')[0] ?? ''} ${response.url()}`);
     if (!type.includes('json')) return;
 
     void response
@@ -138,6 +145,35 @@ async function main(): Promise<void> {
   if (!headless) console.log('solve any bot challenge in the browser window if one appears\n');
 
   try {
+    // The cash side asks a different question and returns one answer, so it
+    // reports on its own rather than being squeezed into the award summary.
+    if (flags.includes('--cash')) {
+      if (!(provider instanceof UnitedProvider)) {
+        console.error('--cash is only implemented for united');
+      } else {
+        const itineraries = await provider.cashItineraries({
+          origin: origin.toUpperCase(),
+          destination: destination.toUpperCase(),
+          date,
+          cabin: 'Y',
+        });
+        console.log(`\n${itineraries.length} cash itineraries\n`);
+        for (const itinerary of itineraries) {
+          const path = [itinerary.origin, ...itinerary.connections, itinerary.destination].join('-');
+          const economy = itinerary.prices.find((price) => price.cabin === 'Y');
+          const fare = economy === undefined ? 'no economy' : `$${(economy.priceCents / 100).toFixed(0)}`;
+          console.log(
+            `  ${itinerary.stops} stop  departs ${itinerary.departAt}  arrives ${itinerary.arriveAt ?? '?'}  ${path.padEnd(20)} ${fare}`,
+          );
+        }
+        await writeFile(join(outputDir, 'cash.json'), JSON.stringify(itineraries, null, 2));
+      }
+      console.log(`\ncaptured ${saved} JSON responses into ${outputDir}`);
+      await writeFile(join(outputDir, 'responses.txt'), seen.join('\n'));
+      await session.close();
+      return;
+    }
+
     const result = await provider.search(query);
     console.log(`\nprovider returned ${result.offers.length} offers`);
     const calendar = result.offers.filter((offer) => offer.fidelity === 'calendar');
@@ -157,6 +193,7 @@ async function main(): Promise<void> {
   }
 
   console.log(`\ncaptured ${saved} JSON responses into ${outputDir}`);
+  await writeFile(join(outputDir, 'responses.txt'), seen.join('\n'));
   await session.close();
 }
 

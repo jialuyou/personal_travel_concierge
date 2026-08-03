@@ -43,6 +43,13 @@
       "when": 1785793166459,
       "tag": "0005_special_colonel_america",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1785794977041,
+      "tag": "0006_heavy_sunfire",
+      "breakpoints": true
     }
   ]
 }

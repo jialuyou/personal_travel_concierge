@@ -22,6 +22,7 @@ export interface PreferencesResource {
   cooldownHours: number;
   directOnly: boolean;
   maxStops: number;
+  maxCashCents: number | null;
   saverOnly: boolean;
   updatedAt: string;
 }
@@ -38,6 +39,7 @@ export function presentPreferences(preferences: Preferences): PreferencesResourc
     cooldownHours: preferences.cooldownHours,
     directOnly: preferences.directOnly,
     maxStops: preferences.maxStops,
+    maxCashCents: preferences.maxCashCents,
     saverOnly: preferences.saverOnly,
     updatedAt: preferences.updatedAt.toISOString(),
   };
@@ -66,6 +68,7 @@ export interface SearchJobResource {
     cooldownHours: number | null;
     directOnly: boolean | null;
     maxStops: number | null;
+    maxCashCents: number | null;
     saverOnly: boolean | null;
   };
   effective: {
@@ -79,6 +82,7 @@ export interface SearchJobResource {
     cooldownHours: number;
     directOnly: boolean;
     maxStops: number;
+    maxCashCents: number | null;
     saverOnly: boolean;
   };
   inherited: InheritableField[];
@@ -107,6 +111,7 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       cooldownHours: job.cooldownHours,
       directOnly: job.directOnly,
       maxStops: job.maxStops,
+      maxCashCents: job.maxCashCents,
       saverOnly: job.saverOnly,
     },
     effective: {
@@ -120,6 +125,7 @@ export function presentSearchJob(job: SearchJob, resolved: ResolvedSearchJob): S
       cooldownHours: resolved.cooldownHours,
       directOnly: resolved.directOnly,
       maxStops: resolved.maxStops,
+      maxCashCents: resolved.maxCashCents,
       saverOnly: resolved.saverOnly,
     },
     inherited: resolved.inherited,

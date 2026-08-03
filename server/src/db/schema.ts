@@ -120,6 +120,20 @@ export const preferences = pgTable('preferences', {
   maxStops: integer('max_stops').notNull().default(NO_STOP_LIMIT),
 
   /**
+   * Only tell me about an award if a seat beside it can be bought for this,
+   * in cents. Null asks nothing about cash at all.
+   *
+   * For travelling as two on one booking that cannot be made as one: a
+   * business award on points for one passenger, an economy seat paid for
+   * beside it. The price is looked up on the award's own flights rather than
+   * the route — the cheapest economy from SFO to Shenyang that day was $796 on
+   * a Shanghai routing while the award's Beijing itinerary cost $1,980, and
+   * pairing those two numbers describes a trip with the passengers on
+   * different aircraft.
+   */
+  maxCashCents: integer('max_cash_cents'),
+
+  /**
    * Only tell me about awards the airline labels as saver-level.
    *
    * The difference between a business seat at 88,000 miles and the same seat at
@@ -185,6 +199,7 @@ export const searchJobs = pgTable(
     /** Null inherits from preferences, as the other nullable columns do. */
     directOnly: boolean('direct_only'),
     maxStops: integer('max_stops'),
+    maxCashCents: integer('max_cash_cents'),
     saverOnly: boolean('saver_only'),
 
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),

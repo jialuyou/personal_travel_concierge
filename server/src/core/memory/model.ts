@@ -41,6 +41,11 @@ export interface Preferences {
    * known; see `isOfInterest`.
    */
   maxStops: number;
+  /**
+   * Ceiling in cents on a companion economy seat on the award's own flights.
+   * Null asks nothing about cash.
+   */
+  maxCashCents: number | null;
   /** Report only awards the airline labels saver-level. */
   saverOnly: boolean;
   updatedAt: Date;
@@ -68,6 +73,7 @@ export interface SearchJob {
   cooldownHours: number | null;
   directOnly: boolean | null;
   maxStops: number | null;
+  maxCashCents: number | null;
   saverOnly: boolean | null;
   lastRunAt: Date | null;
   createdAt: Date;
@@ -88,6 +94,7 @@ export const INHERITABLE_FIELDS = [
   'cooldownHours',
   'directOnly',
   'maxStops',
+  'maxCashCents',
   'saverOnly',
 ] as const;
 
@@ -113,6 +120,7 @@ export interface ResolvedSearchJob {
   cooldownHours: number;
   directOnly: boolean;
   maxStops: number;
+  maxCashCents: number | null;
   saverOnly: boolean;
   lastRunAt: Date | null;
   /** Fields that came from preferences, so clients can label them as such. */
@@ -144,6 +152,7 @@ export interface SearchJobInput {
   cooldownHours?: number | null | undefined;
   directOnly?: boolean | null | undefined;
   maxStops?: number | null | undefined;
+  maxCashCents?: number | null | undefined;
   saverOnly?: boolean | null | undefined;
 }
 

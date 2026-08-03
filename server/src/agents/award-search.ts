@@ -25,7 +25,9 @@ import type { MemoryRepository } from '../core/memory/repository.js';
 import type { ResolvedSearchJob } from '../core/memory/model.js';
 import { expandSearchJob } from '../core/search/expansion.js';
 import type { AwardOffer, AwardSearchQuery } from '../core/search/model.js';
-import type { SearchProvider } from '../core/search/provider.js';
+import type { CashFareSource, SearchProvider } from '../core/search/provider.js';
+import { asCashFareSource } from '../core/search/provider.js';
+import { judgeCash, type CashVerdict } from '../core/search/cash.js';
 import type { ProviderRegistry } from '../core/search/registry.js';
 
 export interface AwardSearchAgentOptions {
@@ -295,9 +297,12 @@ export class AwardSearchAgent {
       candidates.map(({ change }) => change.offerId),
     );
 
-    const surfaced = candidates.filter(({ change, offer }) =>
+    const worth = candidates.filter(({ change, offer }) =>
       worthReporting(offer, best.get(change.offerId)),
     );
+    if (worth.length === 0) return [];
+
+    const surfaced = await this.#affordable(job, worth, runId);
     if (surfaced.length === 0) return [];
 
     await this.#bus.publish('award.opportunities.surfaced', userId, {
@@ -306,6 +311,81 @@ export class AwardSearchAgent {
       offerChangeIds: surfaced.map(({ change }) => change.id),
     });
     return surfaced.map(({ change }) => change.id);
+  }
+
+  /**
+   * Drops awards whose companion seat costs more than the job allows.
+   *
+   * Only runs when a ceiling is set, and only over awards that have already
+   * survived every other filter — a cash lookup is a page load against the
+   * airline, and spending one per candidate on a job that never asked would be
+   * indefensible.
+   *
+   * An unreadable price is kept, not dropped. This reads a rendered results
+   * page because United publishes no payload for cash fares, so it will break
+   * one day without notice; treating that as "too expensive" would stop the
+   * alerts entirely and be indistinguishable from a quiet market. The email
+   * says the price could not be read, which is a complaint someone can act on.
+   */
+  async #affordable<T extends { offer: AwardOffer }>(
+    job: ResolvedSearchJob,
+    candidates: readonly T[],
+    runId: string,
+  ): Promise<T[]> {
+    const limitCents = job.maxCashCents;
+    if (limitCents === null) return [...candidates];
+
+    const kept: T[] = [];
+    for (const candidate of candidates) {
+      const { offer } = candidate;
+      const provider = this.#providers.get(offer.provider);
+      const source = provider === undefined ? null : asCashFareSource(provider);
+
+      if (source === null) {
+        this.#log.warn(
+          { provider: offer.provider },
+          'cash ceiling set but this provider cannot price in money; reporting anyway',
+        );
+        kept.push(candidate);
+        continue;
+      }
+
+      const verdict = await this.#priceCompanion(source, offer, limitCents);
+      if (verdict.kind === 'over') {
+        this.#log.info(
+          { offer: offer.flightDate, priceCents: verdict.priceCents, limitCents },
+          'companion seat costs more than the ceiling; not reporting',
+        );
+        continue;
+      }
+
+      if (verdict.kind === 'unknown') {
+        this.#log.warn({ runId, reason: verdict.reason }, 'could not price the companion seat');
+      }
+      kept.push(candidate);
+    }
+    return kept;
+  }
+
+  async #priceCompanion(
+    source: CashFareSource,
+    offer: AwardOffer,
+    limitCents: number,
+  ): Promise<CashVerdict> {
+    try {
+      const itineraries = await source.cashItineraries({
+        origin: offer.origin,
+        destination: offer.destination,
+        date: offer.flightDate,
+        cabin: 'Y',
+      });
+      return judgeCash(offer, itineraries, { limitCents, cabin: 'Y' });
+    } catch (error: unknown) {
+      return {
+        kind: 'unknown',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   async #openRun(userId: string, job: ResolvedSearchJob, at: Date): Promise<string> {

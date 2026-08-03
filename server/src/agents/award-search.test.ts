@@ -30,6 +30,8 @@ import type {
   AwardOffer,
   AwardSearchQuery,
   AwardSearchResult,
+  CashFareQuery,
+  CashItinerary,
 } from '../core/search/model.js';
 import type { SearchProvider } from '../core/search/provider.js';
 import { ProviderRegistry } from '../core/search/registry.js';
@@ -46,6 +48,14 @@ class StubProvider implements SearchProvider {
   /** What a provider recovered from without failing the search. */
   problems: string[] = [];
   searches = 0;
+  /** Cash itineraries this provider will report, and how often it was asked. */
+  itineraries: CashItinerary[] = [];
+  cashLookups = 0;
+
+  cashItineraries(_query: CashFareQuery): Promise<CashItinerary[]> {
+    this.cashLookups += 1;
+    return Promise.resolve(this.itineraries);
+  }
 
   search(_query: AwardSearchQuery): Promise<AwardSearchResult> {
     this.searches += 1;
@@ -152,6 +162,8 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     provider.offers = [];
     provider.failure = null;
     provider.problems = [];
+    provider.itineraries = [];
+    provider.cashLookups = 0;
     provider.searches = 0;
     channel.sent.length = 0;
     channel.failNext = false;
@@ -272,6 +284,98 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
   });
 
   describe('reporting filters', () => {
+    /**
+     * Travelling as two on a booking that cannot be made as one: the award pays
+     * for a business seat, cash buys the economy seat beside it. Drawn from a
+     * real October, where reading the route's cheapest fare instead of the
+     * award's own would have reported a $796 companion seat on an aircraft
+     * leaving two and a half hours later, on a different airline, through a
+     * different country.
+     */
+    describe('a ceiling on the companion seat', () => {
+      const legs = [
+        {
+          origin: 'SFO',
+          destination: 'PEK',
+          carrier: 'UA',
+          flightNumber: '888',
+          departAt: '2026-10-15 10:35',
+        },
+        {
+          origin: 'PEK',
+          destination: 'HND',
+          carrier: 'CA',
+          flightNumber: '1651',
+          arriveAt: '2026-10-17 10:00',
+        },
+      ];
+
+      const beijing = {
+        origin: 'SFO',
+        destination: 'HND',
+        departAt: '10:35',
+        arriveAt: '10:00',
+        stops: 1,
+        connections: ['PEK'],
+        prices: [{ cabin: 'Y' as const, fareName: 'United Economy', priceCents: 198_000 }],
+      };
+
+      const shanghai = {
+        ...beijing,
+        departAt: '13:00',
+        arriveAt: '12:25',
+        connections: ['PVG'],
+        prices: [{ cabin: 'Y' as const, fareName: 'United Economy', priceCents: 79_600 }],
+      };
+
+      it('drops an award whose own flights price economy above the ceiling', async () => {
+        await memory.updateSearchJob(userId, jobId, { maxCashCents: 120_000 });
+        provider.offers = [offer({ direct: false, legs })];
+        provider.itineraries = [shanghai, beijing];
+
+        const outcome = await agent.run(userId, jobId);
+
+        expect(outcome.changesDetected).toBe(1);
+        expect(outcome.surfaced).toBe(0);
+        expect(channel.sent).toHaveLength(0);
+      });
+
+      it('reports one whose own flights price economy within it', async () => {
+        await memory.updateSearchJob(userId, jobId, { maxCashCents: 250_000 });
+        provider.offers = [offer({ direct: false, legs })];
+        provider.itineraries = [shanghai, beijing];
+
+        const outcome = await agent.run(userId, jobId);
+
+        expect(outcome.surfaced).toBe(1);
+        expect(channel.sent).toHaveLength(1);
+      });
+
+      /**
+       * Cash prices are read off a rendered page, so they will stop being
+       * readable one day. Silence would be indistinguishable from an empty
+       * market, so the award is reported and the failure logged instead.
+       */
+      it('still reports when the companion price cannot be read at all', async () => {
+        await memory.updateSearchJob(userId, jobId, { maxCashCents: 120_000 });
+        provider.offers = [offer({ direct: false, legs })];
+        provider.itineraries = [];
+
+        const outcome = await agent.run(userId, jobId);
+
+        expect(outcome.surfaced).toBe(1);
+        expect(channel.sent).toHaveLength(1);
+      });
+
+      it('does not ask about cash at all when no ceiling is set', async () => {
+        provider.offers = [offer({ direct: false, legs })];
+
+        await agent.run(userId, jobId);
+
+        expect(provider.cashLookups).toBe(0);
+      });
+    });
+
     it('keeps quiet about a connection when only non-stops were asked for', async () => {
       await memory.updateSearchJob(userId, jobId, { directOnly: true });
       provider.offers = [offer({ direct: false })];

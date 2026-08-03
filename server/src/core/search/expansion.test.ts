@@ -20,6 +20,7 @@ function job(overrides: Partial<ResolvedSearchJob> = {}): ResolvedSearchJob {
     cooldownHours: 24,
     directOnly: false,
     maxStops: 9,
+    maxCashCents: null,
     saverOnly: false,
     lastRunAt: null,
     inherited: [],

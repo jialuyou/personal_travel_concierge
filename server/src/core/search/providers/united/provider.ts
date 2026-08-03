@@ -20,7 +20,14 @@
  */
 
 import type { Locator, Page } from 'playwright';
-import type { AwardCalendarDay, AwardOffer, AwardSearchQuery, Cabin } from '../../model.js';
+import type {
+  AwardCalendarDay,
+  AwardOffer,
+  AwardSearchQuery,
+  Cabin,
+  CashFareQuery,
+  CashItinerary,
+} from '../../model.js';
 import {
   BrowserAwardProvider,
   type BrowserProviderOptions,
@@ -39,6 +46,7 @@ import {
 } from '../browser/form.js';
 import { assertSignedIn, type UnitedCredentials } from './signin.js';
 import { parseUnited, parseUnitedCalendar } from './parse.js';
+import { parseUnitedCashPage } from './cash.js';
 
 /**
  * The two XHRs the results page makes, which are not the same call.
@@ -52,6 +60,9 @@ const ITINERARY_ENDPOINT = '/api/flight/FetchFlights';
 const CALENDAR_ENDPOINT = '/api/flight/FetchAwardCalendar';
 
 const HOME = 'https://www.united.com/en/us';
+
+/** How long the cash results grid gets to render before it is read. */
+const RESULTS_TIMEOUT_MS = 60_000;
 
 /**
  * How long to give the booking widget to render before calling it absent.
@@ -202,6 +213,18 @@ const MONTH_SELECT = 'select:has(option[value$="-01"])';
  */
 export type SearchDates = { flexible: true; month: string } | { flexible: false; date: string };
 
+/** What to ask the booking form for. */
+export interface SearchForm {
+  cabins: readonly Cabin[];
+  when: SearchDates;
+  /**
+   * Price in miles. Set false to read cash fares instead, which is a different
+   * question about the same flights: a business award is worth having only if
+   * the companion seat beside it can be bought.
+   */
+  award?: boolean;
+}
+
 /**
  * The departure date, which is a datepicker rather than a text box.
  *
@@ -348,9 +371,9 @@ export class UnitedProvider extends BrowserAwardProvider {
     window: RouteWindow,
     cabins: readonly Cabin[],
   ): Promise<void> {
-    await this.#submitSearch(page, window.origin, window.destination, cabins, {
-      flexible: true,
-      month: monthValue(window.startDate),
+    await this.#submitSearch(page, window.origin, window.destination, {
+      cabins,
+      when: { flexible: true, month: monthValue(window.startDate) },
     });
   }
 
@@ -381,9 +404,9 @@ export class UnitedProvider extends BrowserAwardProvider {
    * cheapest prices back into the itineraries for one day.
    */
   protected async openDetail(page: Page, leg: Leg, cabins: readonly Cabin[]): Promise<void> {
-    await this.#submitSearch(page, leg.origin, leg.destination, cabins, {
-      flexible: false,
-      date: leg.date,
+    await this.#submitSearch(page, leg.origin, leg.destination, {
+      cabins,
+      when: { flexible: false, date: leg.date },
     });
   }
 
@@ -396,6 +419,38 @@ export class UnitedProvider extends BrowserAwardProvider {
       cabins,
       origin: leg.origin,
       destination: leg.destination,
+    });
+  }
+
+  /**
+   * Every buyable itinerary for one date, with what each cabin costs.
+   *
+   * The same form as an award search with the miles toggle off, but the results
+   * have to be read off the rendered page rather than intercepted: a cash
+   * search makes no call of its own, and the only responses it produces are
+   * analytics. `parseUnitedCashPage` explains why that is tolerated here.
+   *
+   * Kept off the two-phase `search` path deliberately. This is not monitoring;
+   * it is a question asked about a date an award has already made interesting,
+   * so it costs one page load and only when something earned it.
+   */
+  async cashItineraries(query: CashFareQuery): Promise<CashItinerary[]> {
+    return this.session.withPage(async (page) => {
+      await this.#submitSearch(page, query.origin, query.destination, {
+        cabins: [query.cabin],
+        when: { flexible: false, date: query.date },
+        award: false,
+      });
+
+      // The grid renders after the navigation settles, so wait for the shape of
+      // a result rather than a fixed pause.
+      await page
+        .locator('text=/Departing at /')
+        .first()
+        .waitFor({ state: 'attached', timeout: RESULTS_TIMEOUT_MS })
+        .catch(() => undefined);
+
+      return parseUnitedCashPage(await page.content());
     });
   }
 
@@ -424,10 +479,11 @@ export class UnitedProvider extends BrowserAwardProvider {
     page: Page,
     origin: string,
     destination: string,
-    cabins: readonly Cabin[],
-    when: SearchDates,
+    request: SearchForm,
     retry = true,
   ): Promise<void> {
+    const { cabins, when } = request;
+    const award = request.award ?? true;
     await page.goto(HOME, { waitUntil: 'domcontentloaded' });
 
     // Gate on the panel before judging any individual control. Its absence
@@ -444,10 +500,19 @@ export class UnitedProvider extends BrowserAwardProvider {
     // exist until this is set.
     await clickFirst(form, ONE_WAY_CONTROL, { log: this.log });
 
-    if (!(await ensureChecked(form, AWARD_TOGGLE, { log: this.log }))) {
-      // Louder than the other misses on purpose: continuing would run a cash
-      // search, parse nothing out of it, and report an empty market.
-      throw new Error('award-travel toggle not found; refusing to run a cash search');
+    // Louder than the other misses on purpose: a toggle left in the wrong
+    // state does not fail, it answers a different question in the same shape.
+    // Set to miles, it would parse nothing out of a cash page and report an
+    // empty market; set to dollars, it would price an award as if it were one.
+    const toggled = award
+      ? await ensureChecked(form, AWARD_TOGGLE, { log: this.log })
+      : await ensureUnchecked(form, AWARD_TOGGLE, { log: this.log });
+    if (!toggled) {
+      throw new Error(
+        award
+          ? 'award-travel toggle not found; refusing to run a cash search'
+          : 'award-travel toggle not found; refusing to read cash fares off an award search',
+      );
     }
 
     // Before the airports, because switching this swaps the date control out
@@ -487,7 +552,7 @@ export class UnitedProvider extends BrowserAwardProvider {
     // miles, one day instead of a month — and both have already been searched
     // by accident. A miss is worth a failed run; it is not worth an empty
     // market report that change detection reads as awards being withdrawn.
-    await this.#assertFormSet(form, when);
+    await this.#assertFormSet(form, when, award);
 
     await clickFirst(form, SUBMIT_BUTTON, { log: this.log });
 
@@ -496,7 +561,7 @@ export class UnitedProvider extends BrowserAwardProvider {
     // second refusal means something other than a stale session.
     if (await assertSignedIn(page, this.#credentials, this.log)) {
       if (!retry) throw new Error('united.com asked for a sign-in again after signing in');
-      await this.#submitSearch(page, origin, destination, cabins, when, false);
+      await this.#submitSearch(page, origin, destination, request, false);
     }
   }
 
@@ -582,14 +647,18 @@ export class UnitedProvider extends BrowserAwardProvider {
   }
 
   /** What the form says it will search, read back off the controls themselves. */
-  async #assertFormSet(form: Locator, when: SearchDates): Promise<void> {
+  async #assertFormSet(form: Locator, when: SearchDates, award: boolean): Promise<void> {
     const read = async (selectors: readonly string[]): Promise<boolean> => {
       const control = await findFirst(form, selectors, { timeoutMs: FORM_TIMEOUT_MS });
       return control !== null && (await control.isChecked());
     };
 
-    if (!(await read(AWARD_TOGGLE))) {
-      throw new Error('award-travel toggle did not stay set; refusing to run a cash search');
+    if ((await read(AWARD_TOGGLE)) !== award) {
+      throw new Error(
+        award
+          ? 'award-travel toggle did not stay set; refusing to run a cash search'
+          : 'award-travel toggle re-checked itself; refusing to read cash off an award search',
+      );
     }
 
     const flexible = await read(FLEXIBLE_DATES);
