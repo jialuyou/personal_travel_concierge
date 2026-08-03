@@ -392,6 +392,32 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
     expect(channel.sent).toHaveLength(2);
   });
 
+  /**
+   * A failure must not be written down as an observation. Everything known on
+   * the route is absent from a search that never ran, so recording it would
+   * mark all of it withdrawn — a real sign-in failure produced thirty of those,
+   * asserting that the market emptied at the moment we lost the ability to look
+   * at it. The next run then meets its own awards as new.
+   */
+  it('does not record a market as empty when it never managed to look', async () => {
+    provider.offers = [offer()];
+    await agent.run(userId, jobId);
+
+    now = new Date('2026-08-02T12:00:00Z');
+    provider.failure = new Error('sign-in failed');
+    const failed = await agent.run(userId, jobId);
+
+    expect(failed.changesDetected).toBe(0);
+
+    // And the award is still on record, so its return is not news.
+    now = new Date('2026-08-03T12:00:00Z');
+    provider.failure = null;
+    provider.offers = [offer()];
+    const recovered = await agent.run(userId, jobId);
+
+    expect(recovered.changesDetected).toBe(0);
+  });
+
   it('records a withdrawal without emailing about it', async () => {
     provider.offers = [offer()];
     await agent.run(userId, jobId);

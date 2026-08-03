@@ -16,7 +16,7 @@
 
 import type { Page } from 'playwright';
 import type { Logger } from '../../../../logger.js';
-import { clickFirst, findFirst } from '../browser/form.js';
+import { clickFirst, findFirst, type Scope } from '../browser/form.js';
 
 /**
  * The identifier field, when United asks for one at all.
@@ -164,21 +164,33 @@ export async function signIn(
 
   // Raise the drawer, unless a search has already run into it.
   //
-  // Gated on the fields rather than on the drawer that holds them. `findFirst`
-  // waits for *attached*, and United keeps a closed drawer in the document, so
-  // asking whether the drawer exists answers yes on a page where it has never
-  // been opened — which skipped the click and then went looking for a password
-  // inside a shut drawer. The fields themselves are only rendered once it
-  // opens, which makes them the honest signal.
+  // Asked of what is *visible*, which is the whole difficulty. united.com keeps
+  // both the closed drawer and its inputs in the document, so every question of
+  // the form "is this on the page" answers yes on a page where the drawer has
+  // never been opened. Two failures came from that, in order: gating on the
+  // drawer skipped the click and then hunted for a password inside a shut
+  // drawer, and gating on the fields skipped it again and timed out trying to
+  // click an input nobody could see. Presence was never the question — being
+  // shown is.
+  //
+  // Everything after this point is asked of the drawer rather than the page,
+  // which is the other half of the same problem. The booking form underneath is
+  // still in the document with its own inputs and its own submit button, and
+  // the selector lists here end in things as broad as `button[type="submit"]`.
+  // Page-wide, that matched *Find flights* — visible, enabled, and sitting
+  // behind the drawer's own overlay, so Playwright waited the full timeout for
+  // an overlay to stop intercepting a click that was never meant for it.
+  const drawer = page.locator(SIGN_IN_DRAWER);
   const fields = [...PASSWORD_FIELD, ...USERNAME_FIELD];
-  if ((await findFirst(page, fields, { timeoutMs: 2_000 })) === null) {
+
+  if ((await findFirst(drawer, fields, { timeoutMs: 2_000, state: 'visible' })) === null) {
     const button = await findFirst(page, SIGN_IN_BUTTON, { timeoutMs: SETTLE_MS });
     if (button === null) throw new SignInRequiredError('no sign-in control on united.com');
     await button.click();
 
-    if ((await findFirst(page, fields, { timeoutMs: SETTLE_MS })) === null) {
+    if ((await findFirst(drawer, fields, { timeoutMs: SETTLE_MS, state: 'visible' })) === null) {
       throw new SignInRequiredError(
-        'the sign-in drawer never rendered a credential field after opening it',
+        'the sign-in drawer never showed a credential field after opening it',
       );
     }
   }
@@ -194,15 +206,22 @@ export async function signIn(
   // rather than in a field. For a single-account deployment signing in as
   // "whoever this browser belongs to" is the intent; sharing the profile
   // between MileagePlus accounts would need the switch button driven instead.
-  if ((await findFirst(page, USERNAME_FIELD, { timeoutMs: USERNAME_TIMEOUT_MS })) === null) {
+  if (
+    (await findFirst(drawer, USERNAME_FIELD, {
+      timeoutMs: USERNAME_TIMEOUT_MS,
+      state: 'visible',
+    })) === null
+  ) {
     log.info('united.com recognised the browser and asked only for a password');
   } else {
-    await type(page, USERNAME_FIELD, credentials.username, 15_000);
-    await clickFirst(page, CONTINUE_BUTTON, { log });
+    await type(drawer, USERNAME_FIELD, credentials.username, 15_000);
+    await clickFirst(drawer, CONTINUE_BUTTON, { log });
   }
 
-  await type(page, PASSWORD_FIELD, credentials.password, 15_000);
-  await clickFirst(page, SUBMIT_BUTTON, { log });
+  await type(drawer, PASSWORD_FIELD, credentials.password, 15_000);
+  if (!(await clickFirst(drawer, SUBMIT_BUTTON, { log }))) {
+    throw new SignInRequiredError('the sign-in drawer showed no button to submit a password');
+  }
 
   await page.waitForLoadState('domcontentloaded').catch(() => undefined);
   await page.waitForTimeout(SETTLE_MS);
@@ -235,12 +254,15 @@ export async function signIn(
  * The value is never logged. These are credentials.
  */
 async function type(
-  page: Page,
+  scope: Scope,
   selectors: readonly string[],
   value: string,
   timeoutMs: number,
 ): Promise<void> {
-  const field = await findFirst(page, selectors, { timeoutMs });
+  // Visible: these lists end in selectors as broad as `input[type="password"]`,
+  // and the page carries hidden inputs that match them whether or not the
+  // drawer is open.
+  const field = await findFirst(scope, selectors, { timeoutMs, state: 'visible' });
   if (field === null) throw new Error(`no matching field for ${selectors[0] ?? 'unknown'}`);
 
   await field.click();

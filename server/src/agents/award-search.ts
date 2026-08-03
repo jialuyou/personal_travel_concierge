@@ -148,12 +148,13 @@ export class AwardSearchAgent {
       return { runId, offersSeen: 0, changesDetected: 0, surfaced: 0, problems };
     }
 
-    const { offers, callsUsed, searched } = await this.#search(
+    const { offers, callsUsed, searchedBy } = await this.#search(
       expansion.queries,
       providers,
       problems,
       signal,
     );
+    const searched = searchedBy.length > 0;
 
     // Before anything downstream reports zero opportunities and looks calm
     // about it. A saver-only filter against offers that carry no fare label
@@ -167,15 +168,27 @@ export class AwardSearchAgent {
       );
     }
 
-    const changes = await this.#detection.record({
-      userId,
-      runId,
-      searchJobId: job.id,
-      queries: expansion.queries,
-      providerIds: providers.map((provider) => provider.id),
-      observed: offers,
-      now: this.#now(),
-    });
+    // A run that never managed to search has observed nothing, which is not the
+    // same as having observed an empty market — and recording it as the latter
+    // is an active falsehood, not merely a gap. Every award known on the route
+    // is absent from an empty observation, so all of them are written down as
+    // withdrawn: a sign-in that failed once produced thirty withdrawals for
+    // seats nobody had asked the airline about. The record then says the market
+    // emptied at the exact moment we stopped being able to look at it.
+    const changes = searched
+      ? await this.#detection.record({
+          userId,
+          runId,
+          searchJobId: job.id,
+          queries: expansion.queries,
+          // Only the ones that got an answer. A provider that threw covers
+          // nothing, and treating its scope as searched would mark its awards
+          // withdrawn on the strength of another provider's results.
+          providerIds: searchedBy,
+          observed: offers,
+          now: this.#now(),
+        })
+      : [];
 
     await this.#closeRun(runId, {
       offersSeen: offers.length,
@@ -220,10 +233,10 @@ export class AwardSearchAgent {
     providers: readonly SearchProvider[],
     problems: string[],
     signal?: AbortSignal,
-  ): Promise<{ offers: AwardOffer[]; callsUsed: number; searched: boolean }> {
+  ): Promise<{ offers: AwardOffer[]; callsUsed: number; searchedBy: string[] }> {
     const offers: AwardOffer[] = [];
+    const searchedBy = new Set<string>();
     let callsUsed = 0;
-    let searched = false;
 
     for (const provider of providers) {
       for (const query of queries) {
@@ -232,7 +245,7 @@ export class AwardSearchAgent {
           const result = await provider.search(query, signal);
           offers.push(...result.offers);
           callsUsed += result.callsUsed;
-          searched = true;
+          searchedBy.add(provider.id);
           for (const problem of result.problems ?? []) problems.push(`${provider.id}: ${problem}`);
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : String(error);
@@ -242,7 +255,7 @@ export class AwardSearchAgent {
       }
     }
 
-    return { offers, callsUsed, searched };
+    return { offers, callsUsed, searchedBy: [...searchedBy] };
   }
 
   /**

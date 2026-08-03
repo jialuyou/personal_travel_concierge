@@ -38,6 +38,11 @@ that date now prices at 490,500 as Standard — so the cheap seat is a connectin
 nonstop-only reader hears nothing. One seat, gone within a day. That volatility is the argument for
 monitoring rather than a fault in it.
 
+It returned, and the second email is the one that proves the pipeline rather than the first. October
+1st came back as a nonstop Saver at 100,000 miles and was emailed at 15:52 on 3 Aug — through a
+sign-in that had failed three times that morning, a fidelity upgrade that used to be silent, and a
+dedup rule that had to decide it was worth saying. Six changes that run, one email, no problems.
+
 It runs on the **host**, not in Docker — `npm run monitor` — for the Apple Silicon reason below, so
 the laptop has to be awake and a Chromium window opens every couple of hours. See "Running the
 monitor" below for what that setup involved, most of which was not obvious.
@@ -97,6 +102,31 @@ filled in wrongly. `scripts/with-env.mjs` (formerly `with-test-db.mjs`) now load
 passes it through, and takes `--var=` to name the database URL it injects, since tests want
 `TEST_DATABASE_URL` and the server itself wants `DATABASE_URL`.
 
+**A failed run used to record the market as empty.** Nothing observed is not the same as nothing
+there, but `record` was called either way — and every award known on the route is absent from an
+empty observation, so all of them were written down as withdrawn. One sign-in failure produced
+thirty withdrawals for seats nobody had asked the airline about, and the record then claimed the
+market emptied at the exact moment we lost the ability to look at it. The agent now records only
+what a provider actually answered, and passes only the providers that returned, so one airline
+failing cannot retire another's inventory.
+
+The same hole remains one level down, unfixed because nothing reaches it yet: coverage is tracked
+per provider, not per query. A job that expanded to several queries and failed on one would still
+have all of them treated as searched, and the unsearched window's awards would be retired on the
+strength of the others. Both current jobs expand to a single query, so there is no exposure today —
+but a multi-month or multi-airport job would walk straight into it, and closing it means scoping
+withdrawals by the provider-and-query pairs that actually returned rather than by provider alone.
+
+The accepted cost of all this is that a long outage leaves the record *overstating* availability:
+awards stay marked live because nothing has been able to contradict them. That is the right way to
+be wrong. The alternative claims seats vanished on the evidence of a broken sign-in.
+
+**Docker's CLI symlink points into the installer disk image.** `/usr/local/bin/docker` resolves to
+`/Volumes/Docker/...`, which is gone once that volume unmounts, so every script fails with
+`docker: command not found` while Docker Desktop is installed and running. Repointing it needs
+`sudo`; the fix in place instead is a symlink in `~/.local/bin`, which is user-owned and earlier on
+`PATH`.
+
 **Cron had no timezone, and the default is whatever machine it lands on.** `0 8-22/2 * * *` means
 waking hours on a laptop in California and the middle of the night in a UTC container, and the
 expression looks equally correct in both. `SCHEDULE_TIMEZONE` now names it, is validated against the
@@ -108,6 +138,19 @@ no `#MPIDEmailField` and no two-step *Continue*. The header button opens a drawe
 — and on a browser United recognises, that drawer asks for **a password only**, with the account
 already chosen and a "Switch accounts" button to change it. Its fields carry freshly generated UUIDs
 for ids, except `#password`, which is stable. `signIn` now treats the identifier step as conditional.
+
+**Sign-in must be driven inside the drawer, and this cost three failed runs to learn.** The booking
+form stays in the document behind the open drawer, complete with its own inputs and its own
+`button[type="submit"]`. Page-wide selector lists — which these are, ending in something generic on
+purpose — reach it. The failures came in order, each looking like a fresh bug and each the same one:
+a gate on the drawer existing skipped opening it (a closed drawer is still in the DOM), a gate on the
+fields existing skipped it again and then timed out clicking an input nobody could see, and finally
+the password went in correctly and *Find flights* was clicked instead of *Sign in* — Playwright
+waiting out the full timeout while the drawer's own overlay intercepted the click. Two rules come out
+of it. Ask about **visibility**, never presence, whenever the question is what the page is showing;
+`findFirst` takes `state: 'visible'` for that and `clickFirst` and `typeAhead` now default to it,
+while `setChecked` keeps `attached` because a checkbox behind a styled label is genuinely hidden. And
+**scope to the drawer**, because on a modal page the honest question is never "is it on the page".
 
 **The `Device` cookie is what makes that work, and it long outlives the login.** Clicking "remember
 this browser" leaves a `Device` cookie good until **August 2027**, while `AuthCookie`, `SID` and

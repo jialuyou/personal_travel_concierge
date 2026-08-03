@@ -58,6 +58,14 @@ const KEYSTROKE_DELAY_MS = 80;
 export interface FindOptions {
   timeoutMs?: number;
   log?: Logger;
+  /**
+   * What counts as "there". `attached` is the default and is right for acting
+   * on a control, since a checkbox behind a styled label is still the control
+   * we want. `visible` is for asking a question about the page — whether a
+   * panel is open, whether a form is being shown — where a hidden element in
+   * the document is not an answer of yes.
+   */
+  state?: 'attached' | 'visible';
 }
 
 /**
@@ -75,13 +83,13 @@ export interface FindOptions {
 export async function findFirst(
   scope: Scope,
   selectors: readonly string[],
-  { timeoutMs = ELEMENT_TIMEOUT_MS }: FindOptions = {},
+  { timeoutMs = ELEMENT_TIMEOUT_MS, state = 'attached' }: FindOptions = {},
 ): Promise<Locator | null> {
   if (selectors.length === 0) return null;
 
   const attempts = selectors.map(async (selector) => {
     const candidate = scope.locator(selector).first();
-    await candidate.waitFor({ state: 'attached', timeout: timeoutMs });
+    await candidate.waitFor({ state, timeout: timeoutMs });
     return candidate;
   });
 
@@ -116,13 +124,20 @@ export async function fillFirst(
  * defaults to the state we wanted, and a one-way trip selector that is already
  * one-way is not a failure. Callers that cannot tolerate a miss — an award
  * toggle, say — check the return value and say so themselves.
+ *
+ * Looks for a *visible* candidate by default, unlike `findFirst`. The selector
+ * lists here are deliberately broad, ending in something generic like
+ * `button[type="submit"]`, and united.com holds a great deal of hidden markup:
+ * a page with a closed drawer on it matched a submit button nobody could see,
+ * whereupon this waited the full timeout for it to become clickable. Racing on
+ * visibility picks the one actually being offered instead.
  */
 export async function clickFirst(
   scope: Scope,
   selectors: readonly string[],
   options: FindOptions = {},
 ): Promise<boolean> {
-  const target = await findFirst(scope, selectors, options);
+  const target = await findFirst(scope, selectors, { state: 'visible', ...options });
   if (target === null) {
     options.log?.debug({ selectors }, 'no matching control; continuing');
     return false;
@@ -251,7 +266,9 @@ export async function typeAhead(
     ...options
   }: TypeAheadOptions = {},
 ): Promise<void> {
-  const field = await findFirst(scope, selectors, options);
+  // Visible, for the reason given on `clickFirst`: this clicks before it types,
+  // and a hidden match costs the whole timeout without ever being typeable.
+  const field = await findFirst(scope, selectors, { state: 'visible', ...options });
   if (field === null) throw new Error(`no matching field for ${selectors[0] ?? 'unknown'}`);
 
   await field.click();
