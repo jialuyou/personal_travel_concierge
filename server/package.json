@@ -24,7 +24,9 @@
     "probe": "tsx scripts/probe.ts",
     "login": "tsx scripts/login.ts",
     "session": "tsx scripts/session-status.ts",
-    "notify": "tsx scripts/test-notification.ts"
+    "notify": "tsx scripts/test-notification.ts",
+    "seed:cash": "tsx scripts/seed-cash-watches.ts",
+    "cash": "tsx scripts/run-cash-watch.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

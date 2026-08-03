@@ -483,3 +483,96 @@ export const providerQuota = pgTable(
   },
   (t) => [primaryKey({ columns: [t.provider, t.utcDay] })],
 );
+
+/**
+ * A standing question about money rather than miles: "tell me if a seat in this
+ * cabin, on this route, on any of these dates, can be bought for under X".
+ *
+ * Kept apart from `search_jobs` rather than folded into them. The two look
+ * alike from a distance — a route, some dates, a cron expression — but award
+ * monitoring reasons about scarcity in miles, with thresholds meaning "enough
+ * of a drop to be worth an email" calibrated to a currency where 12,000 is
+ * noise. Teaching that code to also speak dollars, where 12,000 is a year's
+ * travel budget, buys shared plumbing at the price of the one component whose
+ * subtlety is load-bearing.
+ */
+export const cashWatches = pgTable(
+  'cash_watches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+
+    origin: text('origin').notNull(),
+    destination: text('destination').notNull(),
+    /** 0 for non-stop only. Per-watch because it differs by route. */
+    maxStops: integer('max_stops').notNull().default(NO_STOP_LIMIT),
+    dateWindows: jsonb('date_windows').$type<DateWindow[]>().notNull().default([]),
+
+    /**
+     * Cabin code to price ceiling in cents, e.g. `{"W":145000,"J":200000}`.
+     * A cabin absent here is not watched. One page load prices every cabin, so
+     * watching a second one is free.
+     */
+    limits: jsonb('limits').$type<Record<string, number>>().notNull().default({}),
+
+    schedule: text('schedule').notNull(),
+    lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('cash_watches_user_idx').on(t.userId, t.enabled)],
+);
+
+/**
+ * A fare seen at a price, on flights specific enough to rebook from.
+ *
+ * The signature is what makes "do not tell me twice" mean what a person means
+ * by it: the same flights at the same times on the same date are the same
+ * offer, and a price is the only thing about it worth a second email.
+ */
+export const cashSightings = pgTable(
+  'cash_sightings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    watchId: uuid('watch_id')
+      .notNull()
+      .references(() => cashWatches.id, { onDelete: 'cascade' }),
+
+    origin: text('origin').notNull(),
+    destination: text('destination').notNull(),
+    flightDate: date('flight_date', { mode: 'string' }).notNull(),
+    cabin: cabinEnum('cabin').notNull(),
+    /** Departure, arrival and connections, which together name the flights. */
+    signature: text('signature').notNull(),
+
+    priceCents: integer('price_cents').notNull(),
+    stops: integer('stops').notNull(),
+    connections: text('connections').array().notNull().default([]),
+    departAt: text('depart_at').notNull(),
+    arriveAt: text('arrive_at'),
+    fareName: text('fare_name'),
+
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    /** When this was last emailed, and at what price, which is what dedupes. */
+    notifiedAt: timestamp('notified_at', { withTimezone: true }),
+    notifiedPriceCents: integer('notified_price_cents'),
+  },
+  (t) => [
+    uniqueIndex('cash_sightings_identity_idx').on(
+      t.userId,
+      t.origin,
+      t.destination,
+      t.flightDate,
+      t.cabin,
+      t.signature,
+    ),
+    index('cash_sightings_watch_idx').on(t.watchId, t.flightDate),
+  ],
+);

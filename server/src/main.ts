@@ -11,13 +11,14 @@ import { InProcessEventBus } from './core/events/bus.js';
 import { DatabaseEventStore } from './core/events/store.js';
 import { DetectionStore } from './core/detection/store.js';
 import { ensureEmailChannel } from './core/notification/channels.js';
-import { EmailChannel } from './core/notification/email.js';
+import { emailChannelFrom } from './core/notification/from-config.js';
 import { NotificationService } from './core/notification/service.js';
-import type { NotificationChannel } from './core/notification/channel.js';
 import { AnthropicProvider } from './core/reasoning/anthropic.js';
 import type { LlmProvider } from './core/reasoning/llm.js';
 import { buildProviderRegistry } from './core/search/providers/index.js';
 import { AwardSearchAgent } from './agents/award-search.js';
+import { CashWatchAgent } from './agents/cash-watch.js';
+import { CashStore } from './core/cash/store.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { createApp } from './app.js';
 
@@ -61,11 +62,12 @@ async function main(): Promise<void> {
   const detection = new DetectionStore(handle.db);
   const runs = new RunReader(handle.db);
 
+  const emailChannel = emailChannelFrom(config);
   const notifications = new NotificationService({
     db: handle.db,
     bus,
     detection,
-    channels: emailChannelOf(config),
+    channels: emailChannel === null ? [] : [emailChannel],
     llm: llmOf(config, log),
     log,
   });
@@ -76,12 +78,30 @@ async function main(): Promise<void> {
   // The scheduler owns the overlap guard, so a manual trigger and a scheduled
   // tick contend for the same lock rather than both starting a browser sweep.
   const scheduler = new Scheduler({
-    memory,
+    list: () => memory.listEnabledResolvedSearchJobs(),
     log,
     timezone: config.SCHEDULE_TIMEZONE,
     runJob: (userId, searchJobId, hooks) => agent.run(userId, searchJobId, hooks),
   });
   await scheduler.start();
+
+  // Cash watches ask a different question — what a seat costs in money — and so
+  // get their own agent and their own timetable. They share the browser and the
+  // mailer, which is all they have in common with an award search.
+  const cash = new CashStore(handle.db);
+  const cashAgent = new CashWatchAgent({
+    store: cash,
+    providers,
+    channel: emailChannel,
+    log,
+  });
+  const cashScheduler = new Scheduler({
+    list: () => cash.listEnabled(),
+    log,
+    timezone: config.SCHEDULE_TIMEZONE,
+    runJob: (userId, watchId) => cashAgent.run(userId, watchId),
+  });
+  await cashScheduler.start();
 
   const app = createApp({
     db: handle.db,
@@ -105,7 +125,12 @@ async function main(): Promise<void> {
     server.close(() => {
       // Chromium is a child process: leaving it behind on every restart is how
       // a long-lived box ends up out of memory.
-      void Promise.allSettled([scheduler.stop(), providers.close(), handle.close()]).then(() => {
+      void Promise.allSettled([
+        scheduler.stop(),
+        cashScheduler.stop(),
+        providers.close(),
+        handle.close(),
+      ]).then(() => {
         process.exit(0);
       });
     });
@@ -118,29 +143,6 @@ async function main(): Promise<void> {
  * Configuration already guarantees these settings arrive together or not at
  * all, so one check answers for the whole block.
  */
-function emailChannelOf(config: Config): NotificationChannel[] {
-  if (
-    config.SMTP_HOST === undefined ||
-    config.SMTP_USER === undefined ||
-    config.SMTP_PASS === undefined ||
-    config.MAIL_FROM === undefined ||
-    config.MAIL_TO === undefined
-  ) {
-    return [];
-  }
-
-  return [
-    new EmailChannel({
-      host: config.SMTP_HOST,
-      port: config.SMTP_PORT,
-      user: config.SMTP_USER,
-      pass: config.SMTP_PASS,
-      from: config.MAIL_FROM,
-      to: config.MAIL_TO,
-    }),
-  ];
-}
-
 function llmOf(config: Config, log: Logger): LlmProvider | undefined {
   if (config.ANTHROPIC_API_KEY === undefined) return undefined;
   log.info({ model: config.ANTHROPIC_MODEL }, 'llm summaries enabled');

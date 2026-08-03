@@ -18,10 +18,21 @@
 
 import cron, { type ScheduledTask } from 'node-cron';
 import type { Logger } from '../logger.js';
-import type { MemoryRepository } from '../core/memory/repository.js';
+
+/**
+ * The whole of what this needs to know about a thing it schedules. Anything
+ * with an owner, an identity and a cron expression can be run on a timer;
+ * award searches were merely the first.
+ */
+export interface Scheduled {
+  id: string;
+  userId: string;
+  schedule: string;
+}
 
 export interface SchedulerOptions {
-  memory: MemoryRepository;
+  /** What is currently due to be scheduled. Polled, so removals take effect. */
+  list: () => Promise<readonly Scheduled[]>;
   log: Logger;
   /** Invoked when a job is due. Errors are logged; the schedule survives them. */
   runJob: (userId: string, searchJobId: string, options: RunHooks) => Promise<unknown>;
@@ -52,7 +63,7 @@ const DEFAULT_JITTER_MS = 90_000;
 const DEFAULT_RECONCILE_MS = 60_000;
 
 export class Scheduler {
-  readonly #memory: MemoryRepository;
+  readonly #list: () => Promise<readonly Scheduled[]>;
   readonly #log: Logger;
   readonly #runJob: SchedulerOptions['runJob'];
   readonly #maxJitterMs: number;
@@ -64,7 +75,7 @@ export class Scheduler {
   #reconciler: NodeJS.Timeout | null = null;
 
   constructor(options: SchedulerOptions) {
-    this.#memory = options.memory;
+    this.#list = options.list;
     this.#log = options.log;
     this.#runJob = options.runJob;
     this.#maxJitterMs = options.maxJitterMs ?? DEFAULT_JITTER_MS;
@@ -86,7 +97,7 @@ export class Scheduler {
 
   /** Brings the running schedule in line with what the database says. */
   async reconcile(): Promise<void> {
-    const jobs = await this.#memory.listEnabledResolvedSearchJobs();
+    const jobs = await this.#list();
     const wanted = new Map(jobs.map((job) => [job.id, job]));
 
     for (const [id, entry] of this.#entries) {

@@ -513,6 +513,39 @@ without terms to compare, is reported — silence is the worse failure. `cooldow
 alongside `min_score`; it is kept because "at most one mail an hour" is a real thing to want and a
 different one. One digest per run, not one email per find.
 
+**Cash watches are a separate pipeline, on purpose.** `cash_watches` and `cash_sightings`, with their
+own agent (`CashWatchAgent`), their own scheduler instance and their own digest. From a distance they
+look like search jobs — a route, some dates, a cron expression — and folding them in was tempting.
+The reason not to is that award change detection reasons in miles, with thresholds where 12,000 is
+noise; in dollars 12,000 is a year of travel. Teaching the one genuinely subtle component in this
+system to speak both currencies would buy shared plumbing at the price of the thing most expensive to
+get wrong. The `Scheduler` *was* generalised, because all it ever needed was an id, a user and a cron
+expression.
+
+**There is no month-level shortcut for a cash cabin, so a sweep is one page load per date.** United's
+flexible-date cash search returns a genuinely nice payload — `FetchFlexibleCalendars`, with `Date`,
+`Fare` and a `Cheapest` flag, no markup parsing — but the page labels that bucket
+**"Economy/Premium Economy"**, and October SFO–PEK came back at $726–$1,074, which is economy money.
+It can only rule a date *out*, when even that bucket exceeds the ceiling, and at a $1,450 premium
+economy limit it ruled out nothing. Hence 14 dates × 2 routes = 28 loads per sweep, and hence three
+times a day rather than every two hours: the award jobs use about 115 loads a day between them, and
+the session those jobs depend on is the thing at risk if united.com decides this looks automated.
+
+**Known bad: about half the dates in a cash sweep fail on the date picker.** The first live sweep of
+SFO–PEK swept 14 dates and lost 7 of them to Playwright retrying a click that never landed —
+`<span>12</span> from <div data-floating-ui-portal>` intercepting pointer events, retried 87 times
+until it timed out. The calendar overlay is sitting over the control the next step wants. Single-date
+searches through `npm run probe -- united SFO PEK <date> --cash` succeed reliably, so this is
+something about driving the same form repeatedly within one sweep rather than about the form itself.
+Until it is fixed, a sweep covers roughly half its dates, silently: the failures are collected as run
+problems, so they are visible in the log, but nothing emails about them. Fixing it should start from
+a failure snapshot rather than from a guess about `#pickDate`.
+
+**One cash load prices every cabin, so watching a second one is free.** The results page carries a
+price card per cabin for every itinerary, which is why the search is submitted as economy — filtering
+the form to premium economy would narrow the *itineraries*, not just the prices shown. It is also why
+business at or under $2,000 rides along at no extra cost.
+
 **A cash ceiling prices the award's own flights, never the route.** `max_cash_cents` on a job says
 "only tell me about this award if an economy seat beside it can be bought for under X" — for
 travelling as two on a booking that cannot be made as one, a business seat on points and a paid seat
