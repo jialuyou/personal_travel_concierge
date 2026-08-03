@@ -513,6 +513,34 @@ without terms to compare, is reported — silence is the worse failure. `cooldow
 alongside `min_score`; it is kept because "at most one mail an hour" is a real thing to want and a
 different one. One digest per run, not one email per find.
 
+**A cash ceiling prices the award's own flights, never the route.** `max_cash_cents` on a job says
+"only tell me about this award if an economy seat beside it can be bought for under X" — for
+travelling as two on a booking that cannot be made as one, a business seat on points and a paid seat
+next to it. The trap is that the obvious lookup is wrong in a way that looks right. Asking what
+economy costs from SFO to Shenyang on 1 October answers **$796**, which buys the Juneyao routing
+through Shanghai leaving at 1:00 PM; the business award under consideration was the 10:35 AM through
+Beijing, where economy is **$1,980**. Pairing those two numbers reports a trip nobody can take, with
+the two passengers on different aircraft. So `matchCashItinerary` matches departure, connections
+*and* arrival against the award's own legs — the same live page offered three 10:35 AM departures
+through Beijing at $1,980, $5,461 and $5,619, which is why arrival is needed — and returns nothing
+rather than a near miss. A wrong pairing is worse than no pairing.
+
+**An unreadable cash price is reported, not suppressed.** Cash fares are the one thing here read out
+of markup instead of a payload, and not by choice: a cash search on united.com fires no request of
+its own and every response it makes is analytics, so the prices exist only as rendered text.
+`parseUnitedCashPage` reads the nodes written for screen readers — `Departing at 10:35 AM`,
+`Origin San Francisco, CA, US (SFO)` — because those outlive hashed class names like
+`app-pod-shopping-nestedFSR-PriceCard-styles__mobViewOnly--hCVR3`. It will still break one day, so
+`judgeCash` answers `unknown` distinctly from `over`, and the agent keeps an `unknown`. Folding it
+into "too expensive" would stop the alerts and be indistinguishable from a quiet market, which is
+the failure this project keeps having to diagnose from scratch.
+
+**"Choose your program" is required for cash searches too.** It reads like an award concept and it is
+not: leaving it on its placeholder makes United answer the submit by doing nothing, staying on the
+booking form with no error, which downstream reads as a date with no flights. This was skipped once
+on the evidence of a results page that had no booking form on it to find, and cost a full debugging
+loop. A results grid that never renders now throws rather than returning an empty list.
+
 **United sweeps by calendar month, and the month is measured rather than assumed.** A flexible-date
 search for October returned a `FetchAwardCalendar` carrying **35 priced days, 27 September through
 31 October** — the whole month and then some. An exact-date search returns seven days centred on the
