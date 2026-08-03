@@ -396,6 +396,24 @@ export abstract class BrowserAwardProvider implements SearchProvider {
       // Which of them the airline itself marked down, so a lost fetch can say
       // whether what went unread was a bargain or the least bad of a bad month.
       const markedDown = new Set(days.filter(isDiscounted).map((day) => day.date));
+
+      // Said aloud because a run leaves no other trace of it. What survives in
+      // the database is which dates were opened, never which were considered,
+      // and the difference is the whole of why a month sweep spends its budget
+      // where it does — a question that has already had to be answered by
+      // inference from residue.
+      this.log.info(
+        {
+          provider: this.id,
+          window: `${window.origin}–${window.destination} ${window.startDate}`,
+          priced: days.length,
+          markedDown: [...markedDown].sort(),
+          opening: dates,
+          budget: this.#maxLoads - callsUsed,
+          saverOnly: query.saverOnly === true,
+        },
+        'calendar swept; choosing which dates to open',
+      );
       for (const date of dates) {
         if (aborted(signal) || callsUsed >= this.#maxLoads) break;
         const leg = { origin: window.origin, destination: window.destination, date };
