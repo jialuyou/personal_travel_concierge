@@ -25,8 +25,7 @@
 import { resolve } from 'node:path';
 import { config as loadEnv } from 'dotenv';
 import { eq } from 'drizzle-orm';
-import nodemailer from 'nodemailer';
-import { loadConfig, type Config } from '../src/config.js';
+import { loadConfig } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
 import { createDatabase } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
@@ -36,9 +35,8 @@ import { InProcessEventBus } from '../src/core/events/bus.js';
 import { DatabaseEventStore } from '../src/core/events/store.js';
 import { DetectionStore } from '../src/core/detection/store.js';
 import { ensureEmailChannel } from '../src/core/notification/channels.js';
-import { EmailChannel } from '../src/core/notification/email.js';
 import { NotificationService } from '../src/core/notification/service.js';
-import type { NotificationChannel, NotificationMessage } from '../src/core/notification/channel.js';
+import { mailerFor, reportInbox, RecordingChannel } from './mailer.js';
 import { ProviderRegistry } from '../src/core/search/registry.js';
 import type { SearchProvider } from '../src/core/search/provider.js';
 import type { AwardOffer, AwardSearchQuery, AwardSearchResult } from '../src/core/search/model.js';
@@ -117,72 +115,6 @@ class StubProvider implements SearchProvider {
     void query;
     return Promise.resolve({ offers: OFFERS, callsUsed: 1 });
   }
-}
-
-/** Wraps the real channel so the script can report what was actually sent. */
-class RecordingChannel implements NotificationChannel {
-  readonly type: string;
-  readonly sent: NotificationMessage[] = [];
-  readonly #inner: NotificationChannel;
-
-  constructor(inner: NotificationChannel) {
-    this.#inner = inner;
-    this.type = inner.type;
-  }
-
-  async send(message: NotificationMessage, config: Record<string, unknown>): Promise<void> {
-    this.sent.push(message);
-    await this.#inner.send(message, config);
-  }
-}
-
-interface Mailer {
-  channel: NotificationChannel;
-  recipient: string;
-  describe: string;
-  /** Ethereal only: how to go and read the message that was "delivered". */
-  inbox?: { url: string; user: string; pass: string };
-}
-
-async function mailerFor(config: Config): Promise<Mailer> {
-  if (
-    config.SMTP_HOST !== undefined &&
-    config.SMTP_USER !== undefined &&
-    config.SMTP_PASS !== undefined &&
-    config.MAIL_FROM !== undefined &&
-    config.MAIL_TO !== undefined
-  ) {
-    return {
-      channel: new EmailChannel({
-        host: config.SMTP_HOST,
-        port: config.SMTP_PORT,
-        user: config.SMTP_USER,
-        pass: config.SMTP_PASS,
-        from: config.MAIL_FROM,
-        to: config.MAIL_TO,
-      }),
-      recipient: config.MAIL_TO,
-      describe: `${config.SMTP_HOST} as ${config.SMTP_USER}`,
-    };
-  }
-
-  // No mail provider chosen yet. Ethereal issues a real SMTP account that
-  // accepts the message and delivers it nowhere, so the whole path runs and
-  // the result is readable in a browser.
-  const account = await nodemailer.createTestAccount();
-  return {
-    channel: new EmailChannel({
-      host: account.smtp.host,
-      port: account.smtp.port,
-      user: account.user,
-      pass: account.pass,
-      from: 'Travel Concierge <concierge@example.com>',
-      to: account.user,
-    }),
-    recipient: account.user,
-    describe: 'Ethereal (nothing is delivered; SMTP is not configured)',
-    inbox: { url: 'https://ethereal.email/login', user: account.user, pass: account.pass },
-  };
 }
 
 /**
@@ -296,11 +228,7 @@ async function main(): Promise<void> {
     console.log(message.body.trim());
     console.log('---');
 
-    if (mailer.inbox !== undefined) {
-      console.log(`\nread the delivered message at ${mailer.inbox.url}`);
-      console.log(`  username: ${mailer.inbox.user}`);
-      console.log(`  password: ${mailer.inbox.pass}`);
-    }
+    reportInbox(mailer);
     console.log(
       outcome.surfaced === 1
         ? '\nOne offer surfaced, which is right: the connecting flight and the Standard ' +

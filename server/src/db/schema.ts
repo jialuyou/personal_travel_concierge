@@ -576,3 +576,51 @@ export const cashSightings = pgTable(
     index('cash_sightings_watch_idx').on(t.watchId, t.flightDate),
   ],
 );
+
+// ── Monitor health ───────────────────────────────────────────────────────────
+
+/**
+ * The fault currently outstanding against one job or watch, if any.
+ *
+ * State rather than history: one row per thing being monitored, replaced as the
+ * fault changes and deleted when it clears. What it exists to answer is "have I
+ * already said this, and when", because the alternative is eight emails a day
+ * about one broken selector.
+ *
+ * `brokenSince` is kept separately from `notifiedAt` because they answer
+ * different questions — when coverage started being lost, versus when someone
+ * was last told — and the recovery email needs the first.
+ */
+export const healthAlarms = pgTable(
+  'health_alarms',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** The pipeline, e.g. "award-search". */
+    source: text('source').notNull(),
+    /** The job or watch id. Not a foreign key: it spans two unrelated tables. */
+    subjectId: text('subject_id').notNull(),
+    label: text('label').notNull(),
+
+    /** Fingerprint of the fault as it stands, with dates and counts filed off. */
+    signature: text('signature').notNull(),
+    problems: jsonb('problems').$type<string[]>().notNull().default([]),
+    fatal: boolean('fatal').notNull().default(false),
+
+    brokenSince: timestamp('broken_since', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Null while a fault is known but has not been mailed about yet. */
+    notifiedAt: timestamp('notified_at', { withTimezone: true }),
+    /**
+     * Which fault was last successfully mailed about, which is not always the
+     * one above. A fault that changes shape while the mailer is down would
+     * otherwise inherit the delivered fault's timestamp and serve out its quiet
+     * period, so the escalation nobody received would also be the one nobody
+     * hears about.
+     */
+    notifiedSignature: text('notified_signature'),
+  },
+  (t) => [uniqueIndex('health_alarms_subject_idx').on(t.userId, t.source, t.subjectId)],
+);

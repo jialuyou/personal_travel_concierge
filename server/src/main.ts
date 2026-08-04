@@ -13,6 +13,7 @@ import { DetectionStore } from './core/detection/store.js';
 import { ensureEmailChannel } from './core/notification/channels.js';
 import { emailChannelFrom } from './core/notification/from-config.js';
 import { NotificationService } from './core/notification/service.js';
+import { HealthService } from './core/health/service.js';
 import { AnthropicProvider } from './core/reasoning/anthropic.js';
 import type { LlmProvider } from './core/reasoning/llm.js';
 import { buildProviderRegistry } from './core/search/providers/index.js';
@@ -73,6 +74,16 @@ async function main(): Promise<void> {
   });
   const stopNotifying = notifications.start();
 
+  // Finding nothing and being unable to look produce the same empty inbox, and
+  // only one of them is the market. This is what tells them apart.
+  const health = new HealthService({
+    db: handle.db,
+    bus,
+    channels: emailChannel === null ? [] : [emailChannel],
+    log,
+  });
+  const stopWatchingHealth = health.start();
+
   const agent = new AwardSearchAgent({ db: handle.db, bus, memory, detection, providers, log });
 
   // The scheduler owns the overlap guard, so a manual trigger and a scheduled
@@ -93,6 +104,7 @@ async function main(): Promise<void> {
     store: cash,
     providers,
     channel: emailChannel,
+    bus,
     log,
   });
   const cashScheduler = new Scheduler({
@@ -122,6 +134,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string): void => {
     log.info({ signal }, 'shutting down');
     stopNotifying();
+    stopWatchingHealth();
     server.close(() => {
       // Chromium is a child process: leaving it behind on every restart is how
       // a long-lived box ends up out of memory.

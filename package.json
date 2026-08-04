@@ -22,6 +22,7 @@
     "test:db": "docker compose up -d --wait db && node scripts/with-env.mjs --scratch npm --workspace server run test",
     "monitor": "docker compose up -d --wait db && node scripts/with-env.mjs --var=DATABASE_URL npm --workspace server run serve",
     "notify": "docker compose up -d --wait db && node scripts/with-env.mjs --scratch npm --workspace server run notify",
+    "health": "docker compose up -d --wait db && node scripts/with-env.mjs --scratch npm --workspace server run health",
     "lint": "npm --workspace server run lint",
     "up": "docker compose up -d --build",
     "down": "docker compose down",

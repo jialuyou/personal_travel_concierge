@@ -42,6 +42,33 @@ export interface EventMap {
     searchJobId: string;
     offerChangeIds: string[];
   };
+  /**
+   * How a run went, published whether or not it went badly.
+   *
+   * The clean case matters as much as the broken one: it is what lets an alarm
+   * be stood down, and without it a monitor that recovers stays permanently
+   * "known broken" or, worse, goes back to alarming from scratch.
+   *
+   * Deliberately not specific to award search. A cash sweep that cannot read
+   * half its dates is the same class of event as a sign-in that expired, and
+   * anything that watches health should not have to learn a new shape per
+   * agent.
+   */
+  'monitor.health.reported': {
+    /** The pipeline, e.g. "award-search" or "cash-watch". */
+    source: string;
+    /** The job or watch, so alarms are per-thing rather than per-fleet. */
+    subjectId: string;
+    /** Its name, for a subject line someone can read. */
+    label: string;
+    /** Empty means healthy. */
+    problems: string[];
+    /** True when nothing was searched at all, rather than partly searched. */
+    fatal: boolean;
+    /** Units of work tried and lost, when the agent can count them. */
+    attempted?: number;
+    failed?: number;
+  };
   'notification.sent': {
     notificationId: string;
     channelType: string;

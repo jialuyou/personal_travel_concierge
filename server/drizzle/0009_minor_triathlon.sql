@@ -1,0 +1,1 @@
+ALTER TABLE "health_alarms" ADD COLUMN "notified_signature" text;

@@ -108,8 +108,32 @@ export class AwardSearchAgent {
         searchJobId,
         error: message,
       });
+      await this.#reportHealth(userId, job, [message], true);
       throw error;
     }
+  }
+
+  /**
+   * Says how the run went, whether or not it went badly.
+   *
+   * Published rather than acted on: this agent has no business knowing whether
+   * anyone is listening, and the clean report is what allows an outstanding
+   * alarm to be stood down. Without it, a monitor that recovers is
+   * indistinguishable from one still broken and merely being quiet about it.
+   */
+  async #reportHealth(
+    userId: string,
+    job: ResolvedSearchJob,
+    problems: readonly string[],
+    fatal: boolean,
+  ): Promise<void> {
+    await this.#bus.publish('monitor.health.reported', userId, {
+      source: this.id,
+      subjectId: job.id,
+      label: job.name,
+      problems: [...problems],
+      fatal,
+    });
   }
 
   async #execute(
@@ -147,6 +171,7 @@ export class AwardSearchAgent {
         offersSeen: 0,
         changesDetected: 0,
       });
+      await this.#reportHealth(userId, job, problems, true);
       return { runId, offersSeen: 0, changesDetected: 0, surfaced: 0, problems };
     }
 
@@ -205,7 +230,6 @@ export class AwardSearchAgent {
       offersSeen: offers.length,
       changesDetected: changes.length,
     });
-
     if (changes.length > 0) {
       await this.#bus.publish('award.changes.detected', userId, {
         runId,
@@ -215,6 +239,12 @@ export class AwardSearchAgent {
     }
 
     const surfaced = await this.#surface(userId, job, runId, changes);
+
+    // Reported last, so that a run which falls over while surfacing is
+    // described by the catch in `run` rather than by an optimistic report
+    // issued a moment before it failed.
+    await this.#reportHealth(userId, job, problems, !searched);
+
     return {
       runId,
       offersSeen: offers.length,

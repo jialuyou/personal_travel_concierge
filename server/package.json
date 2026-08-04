@@ -25,6 +25,7 @@
     "login": "tsx scripts/login.ts",
     "session": "tsx scripts/session-status.ts",
     "notify": "tsx scripts/test-notification.ts",
+    "health": "tsx scripts/test-health.ts",
     "seed:cash": "tsx scripts/seed-cash-watches.ts",
     "cash": "tsx scripts/run-cash-watch.ts"
   },

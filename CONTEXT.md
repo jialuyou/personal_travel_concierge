@@ -547,6 +547,26 @@ that cannot be read back is a failure rather than a pass. The second matters as 
 that had just failed: SFO–PEK on 1 October went from a timeout to 31 itineraries, including a
 90,000-mile Saver non-stop.
 
+**A monitor that cannot look now says so.** Until this existed, "no Saver space" and "the sign-in
+expired six days ago" arrived as the same empty inbox, and only the second wants attention. Both
+agents now publish `monitor.health.reported` at the end of every run, healthy or not, and
+`HealthService` subscribes to it exactly as notification subscribes to opportunities — an agent
+still has no idea whether email is configured.
+
+The whole difficulty is rate, not detection: the run record has carried `problems` all along.
+United breaking a selector breaks every run until a person fixes it, so the naive version sends
+eight identical emails a day and earns a filter rule, after which nothing gets through. So
+`signatureOf` fingerprints *what* is wrong with dates and numbers blanked, which deliberately
+collapses counts too — a fault spreading from seven dates to nine is the same fault, and the first
+email already said to go and look. An unchanged fault repeats itself once every twelve hours. A
+fault that changes shape, or turns from partial into total, is immediate.
+
+Two details are load-bearing. A fault whose email bounced is left as unheard rather than entering a
+quiet period nobody was told about. And recovery sends an all-clear, because without one a monitor
+that fixed itself is indistinguishable from one still broken and merely inside its quiet window —
+which is this project's recurring failure mode wearing a new hat. `npm run health` drills all four
+transitions through the real mailer in about ten seconds.
+
 **One cash load prices every cabin, so watching a second one is free.** The results page carries a
 price card per cabin for every itinerary, which is why the search is submitted as economy — filtering
 the form to premium economy would narrow the *itineraries*, not just the prices shown. It is also why
@@ -684,6 +704,7 @@ Read [README.md](README.md) for the pipeline stages. The files that carry the mo
 | `server/src/core/search/providers/browser/form.ts` | Candidate-list form filling, and the reasons each helper is not the one-liner it looks like. |
 | `server/src/core/search/providers/united/signin.ts` | Detecting and establishing a signed-in session. Both halves are now verified against a live page. |
 | `server/scripts/login.ts` | Interactive sign-in capture. The route that survives two-factor prompts. |
+| `server/src/core/health/alarm.ts` | When a broken monitor is worth an email. Pure; the rate limiting is the point. |
 | `server/src/db/schema.ts` | Comments explain which columns are dormant and why. |
 | `server/src/scheduler/scheduler.ts` | When jobs run, and nothing else. Overlap guard, jitter, timezone. |
 | `scripts/with-env.mjs` | Why anything running on the host needs help finding `.env` and the database. |
@@ -694,16 +715,25 @@ Running it, once `.env` has `BROWSER_PROVIDERS=united` and a signed-in profile:
 | --- | --- |
 | `npm run monitor` | The scheduler and API on the host, against the compose database. This is the monitor. |
 | `npm run notify` | Pushes a crafted offer through filters and the mailer, without touching an airline. |
+| `npm run health` | Drills the failure alarm: alarms, suppresses a repeat, escalates, then stands itself down. |
 | `npm --workspace server run login -- united` | Signs in by hand when the password route hits a challenge. Stop the monitor first — a profile is locked while a browser holds it. |
 | `npm --workspace server run session -- united` | Inspects the saved profile without contacting United. |
 
 ## Next steps
 
-1. **A failed run tells nobody.** Email goes out when an award is found; a run that dies signs off
-   into the log, and the inbox looks exactly the same as a quiet market. That is the single largest
-   gap now that the thing runs unattended — a session that stops working, or a parser that United
-   breaks, buys silence rather than an alert. The run record already carries `status` and
-   `problems`, so this is a notification decision, not a detection one.
+1. **The December job is paused, because its calendar cannot be trusted and its budget is spent on
+   the wrong dates.** Both halves matter. United marks eleven December dates as discounted at
+   110,000 miles; opening 14 and 16 December reveals the business itinerary actually costs 312,000
+   as `Standard`, so the calendar price is not the cabin being searched. And because all eleven
+   carry the same calendar price, the tie breaks by date, so the four detail fetches a run allows
+   are always spent on the earliest four — 20 to 26 December have never once been opened, remain at
+   `calendar` fidelity, and therefore can never satisfy a non-stop filter or reach an email.
+
+   Three plausible fixes, none of them obviously right: rotate which marked dates get opened so all
+   eleven are covered across three runs; remember that a date priced `Standard` on opening is not
+   worth reopening while its calendar price is unchanged; or raise the budget for this job and
+   accept about eleven loads a run. The first two are cheap and complementary. Do not start by
+   trusting `flaggedLowest` more.
 2. **Nobody has watched it run for a full day.** The unattended questions are still open in elapsed
    time rather than in code: whether United tolerates eight or nine form-driven searches a day from
    one account, whether the password sign-in keeps avoiding an SMS challenge as the `Device` cookie

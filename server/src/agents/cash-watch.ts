@@ -15,6 +15,7 @@
  */
 
 import type { Logger } from '../logger.js';
+import type { EventBus } from '../core/events/bus.js';
 import type { NotificationChannel } from '../core/notification/channel.js';
 import type { ProviderRegistry } from '../core/search/registry.js';
 import { asCashFareSource } from '../core/search/provider.js';
@@ -28,6 +29,12 @@ export interface CashWatchAgentOptions {
   providers: ProviderRegistry;
   channel: NotificationChannel | null;
   log: Logger;
+  /**
+   * Where this run reports its own health. Optional so tests that care only
+   * about fares need not stand one up, but wired in production: a sweep that
+   * cannot read half its dates has to be able to say so.
+   */
+  bus?: EventBus | undefined;
   /** Which provider prices in money. Only United does, for now. */
   providerId?: string;
   /** Politeness between page loads. Zero in tests, which have no airline. */
@@ -51,6 +58,7 @@ export class CashWatchAgent {
   readonly #providers: ProviderRegistry;
   readonly #channel: NotificationChannel | null;
   readonly #log: Logger;
+  readonly #bus: EventBus | undefined;
   readonly #providerId: string;
   readonly #delayMs: number;
   readonly #now: () => Date;
@@ -60,6 +68,7 @@ export class CashWatchAgent {
     this.#providers = options.providers;
     this.#channel = options.channel;
     this.#log = options.log;
+    this.#bus = options.bus;
     this.#providerId = options.providerId ?? 'united';
     this.#delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
     this.#now = options.now ?? ((): Date => new Date());
@@ -69,6 +78,16 @@ export class CashWatchAgent {
     const watch = await this.#store.get(watchId);
     if (watch === null) throw new Error(`no cash watch ${watchId}`);
 
+    try {
+      return await this.#sweep(watch);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.#reportHealth(watch, { problems: [message], fatal: true });
+      throw error;
+    }
+  }
+
+  async #sweep(watch: CashWatch): Promise<CashRunOutcome> {
     const provider = this.#providers.get(this.#providerId);
     const source = provider === undefined ? null : asCashFareSource(provider);
     if (source === null) {
@@ -83,6 +102,7 @@ export class CashWatchAgent {
 
     const sightings: Sighting[] = [];
     let faresSeen = 0;
+    let datesLost = 0;
 
     for (const [index, flightDate] of dates.entries()) {
       if (index > 0 && this.#delayMs > 0) await sleep(this.#delayMs);
@@ -113,6 +133,7 @@ export class CashWatchAgent {
         const message = error instanceof Error ? error.message : String(error);
         this.#log.warn({ watch: watch.name, flightDate, err: error }, 'cash sweep failed for date');
         problems.push(`could not read fares for ${flightDate}: ${message}`);
+        datesLost += 1;
       }
     }
 
@@ -140,10 +161,20 @@ export class CashWatchAgent {
         faresSeen,
         qualifying: sightings.length,
         emailed,
+        datesLost,
         problems: problems.length,
       },
       'cash sweep finished',
     );
+
+    // A sweep that lost every date looked at nothing, which is a different
+    // thing from a sweep that looked and found nothing within budget.
+    await this.#reportHealth(watch, {
+      problems,
+      fatal: dates.length > 0 && datesLost === dates.length,
+      attempted: dates.length,
+      failed: datesLost,
+    });
 
     return {
       datesSwept: dates.length,
@@ -152,6 +183,34 @@ export class CashWatchAgent {
       emailed,
       problems,
     };
+  }
+
+  /**
+   * Reports how the sweep went, including when it went fine.
+   *
+   * Published rather than emailed here: this agent already knows too much about
+   * delivery, and health is not its subject. A clean report is what lets an
+   * outstanding alarm be stood down.
+   */
+  async #reportHealth(
+    watch: CashWatch,
+    outcome: {
+      problems: readonly string[];
+      fatal: boolean;
+      attempted?: number;
+      failed?: number;
+    },
+  ): Promise<void> {
+    if (this.#bus === undefined) return;
+    await this.#bus.publish('monitor.health.reported', watch.userId, {
+      source: 'cash-watch',
+      subjectId: watch.id,
+      label: watch.name,
+      problems: [...outcome.problems],
+      fatal: outcome.fatal,
+      ...(outcome.attempted === undefined ? {} : { attempted: outcome.attempted }),
+      ...(outcome.failed === undefined ? {} : { failed: outcome.failed }),
+    });
   }
 
   async #tell(watch: CashWatch, fares: readonly FreshFare[], problems: string[]): Promise<number> {

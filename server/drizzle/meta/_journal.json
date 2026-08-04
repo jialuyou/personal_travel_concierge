@@ -57,6 +57,20 @@
       "when": 1785797297607,
       "tag": "0007_robust_wilson_fisk",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1785802775292,
+      "tag": "0008_quiet_tag",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1785803367521,
+      "tag": "0009_minor_triathlon",
+      "breakpoints": true
     }
   ]
 }
