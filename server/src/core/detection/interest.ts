@@ -30,7 +30,7 @@ export { isSaverFare };
  * it. A calendar row knows a date and a price; an itinerary from a provider
  * that does not report legs at least knows whether it was non-stop.
  */
-function stopsOf(offer: AwardOffer): number | undefined {
+export function stopsOf(offer: AwardOffer): number | undefined {
   if (offer.legs !== undefined && offer.legs.length > 0) return offer.legs.length - 1;
   return offer.direct ? 0 : undefined;
 }

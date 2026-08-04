@@ -20,7 +20,12 @@ import type { Logger } from '../logger.js';
 import type { EventBus } from '../core/events/bus.js';
 import type { DetectionStore, RecordedChange } from '../core/detection/store.js';
 import { isNotifiable } from '../core/detection/classify.js';
-import { isOfInterest, saverFilterIsBlind, worthReporting } from '../core/detection/interest.js';
+import {
+  isOfInterest,
+  saverFilterIsBlind,
+  stopsOf,
+  worthReporting,
+} from '../core/detection/interest.js';
 import type { MemoryRepository } from '../core/memory/repository.js';
 import type { ResolvedSearchJob } from '../core/memory/model.js';
 import { expandSearchJob } from '../core/search/expansion.js';
@@ -344,7 +349,15 @@ export class AwardSearchAgent {
   }
 
   /**
-   * Drops awards whose companion seat costs more than the job allows.
+   * Drops connecting awards whose companion seat costs more than the job allows.
+   *
+   * Non-stop awards are never gated, whatever the ceiling says. The gate exists
+   * for the case where a connection is only worth considering if the paid seat
+   * beside it is cheap; a non-stop saver is worth hearing about on its own
+   * terms, and silencing one because United wants too much for economy that day
+   * would withhold the rarest thing this monitor looks for. Awards whose routing
+   * nobody has established yet are also left alone — there are no flights to
+   * price a cash fare against, so the lookup could only ever answer "unknown".
    *
    * Only runs when a ceiling is set, and only over awards that have already
    * survived every other filter — a cash lookup is a page load against the
@@ -368,6 +381,13 @@ export class AwardSearchAgent {
     const kept: T[] = [];
     for (const candidate of candidates) {
       const { offer } = candidate;
+
+      const stops = stopsOf(offer);
+      if (stops === undefined || stops === 0) {
+        kept.push(candidate);
+        continue;
+      }
+
       const provider = this.#providers.get(offer.provider);
       const source = provider === undefined ? null : asCashFareSource(provider);
 

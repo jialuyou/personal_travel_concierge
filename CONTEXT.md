@@ -572,6 +572,14 @@ price card per cabin for every itinerary, which is why the search is submitted a
 the form to premium economy would narrow the *itineraries*, not just the prices shown. It is also why
 business at or under $2,000 rides along at no extra cost.
 
+**The cash ceiling gates connections only, never a non-stop.** The ceiling answers "is this
+connection worth taking", so a non-stop saver is reported whatever economy costs that day, and no
+page load is spent asking. Withholding the rarest thing this monitor looks for because United wanted
+$1,900 for a companion seat would be the expensive mistake, and it was briefly the behaviour: the
+ceiling attaches to a job, and a job covers both kinds of itinerary. Awards whose routing is still
+unknown skip the lookup too — there are no flights to price against, so it could only answer
+`unknown`.
+
 **A cash ceiling prices the award's own flights, never the route.** `max_cash_cents` on a job says
 "only tell me about this award if an economy seat beside it can be bought for under X" — for
 travelling as two on a booking that cannot be made as one, a business seat on points and a paid seat

@@ -340,6 +340,35 @@ describe.skipIf(connectionString === undefined)('award search, end to end', () =
         expect(channel.sent).toHaveLength(0);
       });
 
+      /**
+       * The ceiling is about whether a connection is worth taking, and a
+       * non-stop saver is the rarest thing here. Withholding one because
+       * economy happened to be dear that day would be the expensive mistake.
+       */
+      it('never gates a non-stop award, however dear the cash seat', async () => {
+        await memory.updateSearchJob(userId, jobId, { maxCashCents: 1_000 });
+        provider.offers = [offer({ direct: true })];
+        provider.itineraries = [beijing];
+
+        const outcome = await agent.run(userId, jobId);
+
+        expect(outcome.surfaced).toBe(1);
+        expect(channel.sent).toHaveLength(1);
+        // And without spending a page load asking a question with no bearing.
+        expect(provider.cashLookups).toBe(0);
+      });
+
+      it('does not price an award whose flights are still unknown', async () => {
+        await memory.updateSearchJob(userId, jobId, { maxCashCents: 1_000 });
+        provider.offers = [offer({ direct: false, fidelity: 'calendar' })];
+        provider.itineraries = [beijing];
+
+        const outcome = await agent.run(userId, jobId);
+
+        expect(outcome.surfaced).toBe(1);
+        expect(provider.cashLookups).toBe(0);
+      });
+
       it('reports one whose own flights price economy within it', async () => {
         await memory.updateSearchJob(userId, jobId, { maxCashCents: 250_000 });
         provider.offers = [offer({ direct: false, legs })];
